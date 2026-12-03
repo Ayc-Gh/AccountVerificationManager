@@ -4,12 +4,12 @@
 
 Windows 源码在仓库根目录，Android 源码在 `android/`。可通过 `./verify.ps1` 验证两端，开发时可加 `-Qa` 构建独立的 Android 测试包。Android 工具链配置见 `local-build.example.psd1`。[项目接手与两端差异](docs/项目接手.md)
 
+**Android 旧版用户请先备份，包括 1.10.1。** 1.10.2 启用新的发布签名，需要卸载旧版后安装。请在旧版历史管理中勾选所有要保留的记录，导出为密码加密的 `.avmx`，保存到下载目录等卸载后仍可访问的位置。确认能用备份密码打开文件，再卸载旧版、安装新版并导入。卸载会删除本机历史。[完整迁移步骤与证书指纹](docs/v1.10.2发布说明.md#android-安装与升级)
+
 | 平台 | 下载 | 文档 |
 | --- | --- | --- |
 | Windows 10 / 11 | [Windows v1.10.2 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.2/AccountVerificationManager-v1.10.2-win-portable.zip) | [Windows 使用说明](使用说明.txt) |
 | Android 8.0+ | [Android v1.10.2 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.2/AccountVerificationManager-android-v1.10.2.apk) | [Android 构建与使用说明](android/README.md) |
-
-**Android 升级**。1.10.2 沿用 1.10.1 的发布证书，可直接覆盖 1.10.1 并保留本机历史。1.10.0 及更早版本使用旧证书，请先导出要保留的加密 `.avmx` 历史并确认备份可用，再卸载旧版、安装新版并导入。[1.10.2 发布与迁移说明](docs/v1.10.2发布说明.md)
 
 ## v1.10.2 修复
 

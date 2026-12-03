@@ -2,9 +2,9 @@
 
 账号验证管家的 Android 原生应用。当前正式版本为 **1.10.2**，支持 OpenAI / Claude 官方网页授权、历史账号自动填充以及 CPA / sub2api JSON 导出，支持历史命名、置顶、到期清理和多选加密备份。首次保存时开始计时，1 月按 30 天计算。Android 工程位于仓库的 `android/` 目录，可独立构建。[1.10.2 发布说明与验证范围](../docs/v1.10.2发布说明.md)
 
-[Android v1.10.2 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.2/AccountVerificationManager-android-v1.10.2.apk) · [Windows v1.10.2](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.2/AccountVerificationManager-v1.10.2-win-portable.zip) · [统一项目接手说明](../docs/项目接手.md)
+**Android 旧版用户请先备份，包括 1.10.1。** 1.10.2 启用新的发布签名，需要卸载旧版后安装。请在旧版历史管理中勾选所有要保留的记录，导出为密码加密的 `.avmx`，保存到下载目录等卸载后仍可访问的位置。确认能用备份密码打开文件，再卸载旧版、安装新版并导入。卸载会删除本机历史。[完整迁移步骤与证书指纹](../docs/v1.10.2发布说明.md#android-安装与升级)
 
-**Android 升级**。1.10.2 沿用 1.10.1 的正式签名，可覆盖升级。1.10.0 及更早版本的用户请先导出加密 `.avmx` 历史，确认文件保存在卸载后仍可访问的位置并记住密码，再卸载旧版、安装新版并导回历史。[迁移步骤和签名指纹](../docs/v1.10.2发布说明.md#android-安装与升级)
+[Android v1.10.2 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.2/AccountVerificationManager-android-v1.10.2.apk) · [Windows v1.10.2](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.2/AccountVerificationManager-v1.10.2-win-portable.zip) · [统一项目接手说明](../docs/项目接手.md)
 
 支持 Android 8.0 及以上，解析与验证码离线运行，官方网页登录按需联网。一次性自动填充需要 Android 12 及以上。Android 8 至 11 默认使用官方网页手动登录。二维码解码使用内置 ZXing，拍照文件使用 AndroidX FileProvider。界面支持系统深色模式。
 
@@ -63,7 +63,7 @@ Windows PowerShell 7、JDK 21、Android SDK platform 37 和 build-tools 37.0.0�
 .\build.ps1 -Offline
 ```
 
-构建可覆盖升级的正式版前，请从私有备份恢复 `android/signing/release.jks` 和 `release.properties`。正式构建会核对密钥别名对应的证书，导出到 `release/` 前还会验证生成的 APK 签名。校验依据是 1.10.1 起使用的发布证书 SHA-256，见[签名更换记录](../docs/v1.10.1发布说明.md)。签名材料应单独备份，源码包排除了整个签名目录。脚本同时执行单元测试和发布版 Lint，输出文件按版本号命名，例如 `release/账号验证管家-v1.10.2.apk`。
+构建正式版前，请从私有备份恢复 `android/signing/release.jks` 和 `release.properties`。正式构建会核对密钥别名对应的证书，导出到 `release/` 前还会验证生成的 APK 签名。校验依据是 1.10.2 新发布证书的 SHA-256。后续需要覆盖 1.10.2 的版本应继续用这一证书。签名材料应单独备份，源码包排除了整个签名目录。脚本同时执行单元测试和发布版 Lint，输出文件按版本号命名，例如 `release/账号验证管家-v1.10.2.apk`。[1.10.2 签名指纹](../docs/v1.10.2发布说明.md#android-安装与升级)
 
 仅开发或测试时，可在配置好 JDK、SDK 后从 `android/` 运行 `.\build.ps1 -Qa`，或从仓库根目录运行 `.\verify.ps1 -Platform Android -Qa`。这会执行单元测试和 QA 版 Lint，生成独立 QA 包与设备测试 APK，使用调试签名。依赖已缓存时可加 `-Offline`。
 
@@ -98,6 +98,6 @@ pwsh -File ./test-json-process-recovery.ps1 -Serial emulator-5554 -AvdName My_QA
 
 ## 边界
 
-Windows 的 DPAPI 历史无法直接在 Android 解密。Android v1.0.0 的历史可直接升级保留。支持单条 TOTP URI 及其二维码，不支持 HOTP 或 Google Authenticator 批量迁移 URI/二维码。手机需保持正确的系统时间。历史不是跨设备备份，卸载会删除。复制内容受系统和输入法剪贴板设置影响。
+Windows 的 DPAPI 历史无法直接在 Android 解密，两端可通过密码加密的 `.avmx` 文件互导支持的 TOTP 记录。支持单条 TOTP URI 及其二维码，不支持 HOTP 或 Google Authenticator 批量迁移 URI/二维码。手机需保持正确的系统时间。卸载会删除本机历史。复制内容受系统和输入法剪贴板设置影响。
 
 实现参考：[Authenticator Key URI](https://github.com/google/google-authenticator/wiki/Key-Uri-Format)、[Android Keystore AES-GCM](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec)、[敏感剪贴板](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste)、[RFC 6238](https://www.rfc-editor.org/rfc/rfc6238)。
