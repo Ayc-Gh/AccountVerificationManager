@@ -7,8 +7,12 @@ import android.os.*;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.View;
+import android.view.WindowManager;
 import android.view.autofill.AutofillManager;
 import android.widget.*;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import cn.local.accountmanager.core.*;
 import cn.local.accountmanager.storage.HistoryRepository;
 
@@ -31,10 +35,21 @@ public final class LoginActivity extends Activity implements LoginFlow.Listener 
         flow=LoginFlow.active;if(flow!=null&&!flow.recordId.equals(recordId)){flow.close();flow=null;}
         if(flow!=null)flow.listener=this;
         ScrollView scroll=new ScrollView(this);LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);int p=(int)(20*getResources().getDisplayMetrics().density);content.setPadding(p,p,p,p);scroll.addView(content);setContentView(scroll);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        if(Build.VERSION.SDK_INT>=35){
+            ViewCompat.setOnApplyWindowInsetsListener(scroll,(view,insets)->{
+                Insets safe=insets.getInsets(WindowInsetsCompat.Type.systemBars()
+                        |WindowInsetsCompat.Type.displayCutout()|WindowInsetsCompat.Type.ime());
+                view.setPadding(safe.left,safe.top,safe.right,safe.bottom);
+                return insets;
+            });
+            ViewCompat.requestApplyInsets(scroll);
+        }
         title(content,"登录并生成 CPA / sub2api",21);
         title(content,"选择服务",14);provider=picker(content,new String[]{"ChatGPT / OpenAI（Codex）","Claude / Anthropic"});provider.setContentDescription("登录服务");
         title(content,"选择登录方式",14);mode=picker(content,new String[]{"历史账号自动填充","官方网页手动登录与授权"});mode.setContentDescription("登录方式");
-        title(content,"自动模式在 Chrome / Edge 的官方页面提供账号、密码和验证器 2FA 建议，点击系统建议填入。首次需启用本应用的自动填充服务；Chrome 设置中还需选择使用其他自动填充服务。\n请自行完成邮箱验证码、人机验证及网页授权。",14);
+        if(Build.VERSION.SDK_INT<LoginAutofillService.MIN_AUTOFILL_API)mode.setSelection(1);
+        title(content,"自动模式需要 Android 12 及以上，在 Chrome / Edge 的官方页面提供账号、密码和验证器 2FA 建议，点击系统建议填入。首次需启用本应用的自动填充服务；Chrome 设置中还需选择使用其他自动填充服务。\n请自行完成邮箱验证码、人机验证及网页授权。",14);
         start=button(content,"打开官方网页",this::begin);start.setTag("login-start");
         title(content,"网页未自动返回时，粘贴地址栏中的完整 localhost 回调地址：",14);
         callback=new EditText(this);callback.setSingleLine(true);callback.setSaveEnabled(false);callback.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);callback.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);callback.setContentDescription("授权回调地址");content.addView(callback);
@@ -62,7 +77,7 @@ public final class LoginActivity extends Activity implements LoginFlow.Listener 
         lastEndNotice=null;
         HistoryEntry entry=history.failed()?null:history.find(recordId);if(entry==null||entry.account.isEmpty()){status.setText("请从包含账号的未到期历史记录开始登录。");return;}
         boolean auto=mode.getSelectedItemPosition()==0;
-        if(auto&&Build.VERSION.SDK_INT<28){status.setText(R.string.login_https_unavailable);return;}
+        if(auto&&Build.VERSION.SDK_INT<LoginAutofillService.MIN_AUTOFILL_API){status.setText(R.string.login_one_time_autofill_unavailable);return;}
         if(auto){AutofillManager manager=getSystemService(AutofillManager.class);if(manager==null||!manager.hasEnabledAutofillServices()){
             PrivacyProtection.show(new AlertDialog.Builder(this).setTitle("启用历史账号自动填充").setMessage("系统只在你选择建议后填写。本应用仅在本次登录期间向已校验签名的 Chrome / Edge 官方登录页面提供所选记录。请在系统设置中选择本应用，再返回点击打开官方网页。")
                 .setNegativeButton("取消",null).setPositiveButton("打开系统设置",(d,w)->{try{startActivityForResult(new Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE,Uri.parse("package:"+getPackageName())),ENABLE_AUTOFILL);}catch(ActivityNotFoundException e){status.setText("系统不支持此自动填充入口，可选择手动登录。");}}));return;

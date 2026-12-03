@@ -1,21 +1,27 @@
 # 账号验证管家
 
-离线拆分账号、密码和 2FA 密钥，显示实时验证码，支持一键复制和最近十条加密历史。目前提供 Windows 桌面版和 Android 手机版，两端正式版本统一为 **1.10.1**，修复跨端历史导入和 Android 登录导出问题，下载见下表。
+离线拆分账号、密码和 2FA 密钥，显示实时验证码，支持一键复制和最近十条加密历史。Windows 桌面版和 Android 手机版的当前正式版本为 **1.10.2**，修复账号记录解析、加密历史导入导出和登录填充问题。
 
-统一维护入口：[项目接手与两端差异](docs/项目接手.md)。Windows 源码在仓库根目录，Android 源码在 `android/`；两端使用同一仓库、分别保留版本号。可通过 `./verify.ps1` 一次验证两端，Android 工具链配置见 `local-build.example.psd1`。
+Windows 源码在仓库根目录，Android 源码在 `android/`。可通过 `./verify.ps1` 验证两端，开发时可加 `-Qa` 构建独立的 Android 测试包。Android 工具链配置见 `local-build.example.psd1`。[项目接手与两端差异](docs/项目接手.md)
 
 | 平台 | 下载 | 文档 |
 | --- | --- | --- |
-| Windows 10 / 11 | [Windows v1.10.1 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.1/AccountVerificationManager-v1.10.1-win-portable.zip) | [Windows 使用说明](使用说明.txt) |
-| Android 8.0+ | [Android v1.10.1 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.1/AccountVerificationManager-android-v1.10.1.apk) | [Android 构建与使用说明](android/README.md) |
+| Windows 10 / 11 | [Windows v1.10.2 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.2/AccountVerificationManager-v1.10.2-win-portable.zip) | [Windows 使用说明](使用说明.txt) |
+| Android 8.0+ | [Android v1.10.2 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.2/AccountVerificationManager-android-v1.10.2.apk) | [Android 构建与使用说明](android/README.md) |
 
-**Android 旧版用户请先备份。** 1.10.1 启用新的发布签名。请先在旧版的历史管理中选中所有需保留的记录，导出加密 `.avmx` 文件，确认文件保存在卸载后仍可访问的位置，并记住备份密码。再卸载旧版、安装 1.10.1 并导入历史。 详见 [1.10.1 发布及迁移说明](docs/v1.10.1发布说明.md)。
+**Android 升级**。1.10.2 沿用 1.10.1 的发布证书，可直接覆盖 1.10.1 并保留本机历史。1.10.0 及更早版本使用旧证书，请先导出要保留的加密 `.avmx` 历史并确认备份可用，再卸载旧版、安装新版并导入。[1.10.2 发布与迁移说明](docs/v1.10.2发布说明.md)
+
+## v1.10.2 修复
+
+- 两端修复了账号记录末项为完整 `otpauth://` 链接时的分隔识别，并补充加密备份的字段与到期校验。Claude 的 sub2api 导出采用上游账户格式。
+- Windows 防止复制或导出已失效的历史记录，复制凭据时请求系统排除剪贴板历史和云同步。
+- Android 改进加密文件导入导出的旋转恢复和失败反馈。登录自动填充使用 Android 12 及以上的一次性系统数据集，Android 8 至 11 可使用官方网页手动登录。[完整更新与验证范围](docs/v1.10.2发布说明.md)
 
 ## v1.10.0 登录与 CPA / sub2api
 
 从历史管理选择“登录并生成 CPA / sub2api”，支持 ChatGPT / OpenAI（Codex）与 Claude / Anthropic，提供历史账号自动填充、官方网页手动登录两种模式。登录结果仅在内存暂存，成功后分别生成 CPA 或 sub2api JSON。JSON 含登录令牌；原有 `.avmx` 加密历史备份功能不变。
 
-Windows 使用专用 Edge / Chrome 窗口填写，Android 使用系统自动填充建议（需启用服务，Android 9+）。邮箱验证码、人机验证与授权在官方网页完成。解析与 2FA 仍离线运行，登录按需连接官方服务。Windows 已通过 OpenAI 真实登录与双格式文件保存；Claude 按用户要求不再核验真实登录。目标服务导入尚未验收。见 [使用与验证](docs/v1.10.0登录与文件生成.md)。
+Windows 使用专用 Edge / Chrome 窗口填写。Android 使用系统自动填充建议，当前版本需 Android 12 及以上并启用服务。邮箱验证码、人机验证与授权在官方网页完成。解析与 2FA 仍离线运行，登录按需连接官方服务。1.10.0 的 Windows OpenAI 真实登录与两种文件保存已通过。[1.10.0 使用与验证记录](docs/v1.10.0登录与文件生成.md)
 
 ## v1.9.2 数字与单位保存期限
 
@@ -71,9 +77,9 @@ Android 已恢复防截图、录屏与最近任务预览保护，复制内容标
 
 ## Android 手机版
 
-Android 原生应用位于 [`android/`](android/)，支持 Android 8.0 及以上，无需 Root；解析和验证码离线运行，登录按需联网，系统自动填充需 Android 9.0+。v1.8.0 支持更换 2FA、历史命名、拍照与上传二维码图片，并智能识别账号记录、纯 2FA 密钥和 Authenticator URI；支持 URI 的 SHA1/SHA256/SHA512、6/8 位与实际周期，保留复制及最近 10 条历史。历史使用 Android Keystore 与 AES-256-GCM 在本机加密保存。
+Android 原生应用位于 [`android/`](android/)，支持 Android 8.0 及以上，无需 Root。解析和验证码离线运行，官方网页登录按需联网。一次性系统自动填充需 Android 12 及以上，Android 8 至 11 可使用手动网页登录。应用支持更换 2FA、历史命名、拍照与上传二维码图片，并智能识别账号记录、纯 2FA 密钥和 Authenticator URI。URI 支持 SHA1/SHA256/SHA512、6/8 位及自定义周期。最近十条历史记录使用 Android Keystore 与 AES-256-GCM 在本机加密保存。
 
-- [Android v1.10.1 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.1/AccountVerificationManager-android-v1.10.1.apk) · [发行说明](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/android-v1.10.1)
+- [Android v1.10.2 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.2/AccountVerificationManager-android-v1.10.2.apk) · [Android 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/android-v1.10.2)
 - [Android 项目说明](android/README.md) · [功能对应](android/docs/项目理解与功能对应.md) · [验证报告](android/docs/验证报告.md)
 - 1.10.0 验证：64 项单元测试、164 项真机回归检查通过，发布版 Lint 无错误。Windows 4,409 项检查与 OpenAI 真实登录、双格式导出通过；详情见 [登录与文件生成](docs/v1.10.0登录与文件生成.md)。
 - 本机 DPAPI 密文不能直接复制到 Android；1.9.0 可通过密码加密导出文件互导 TOTP 记录。卸载会删除手机本地历史。
@@ -84,15 +90,15 @@ Android 原生应用位于 [`android/`](android/)，支持 Android 8.0 及以上
 
 ## Windows 桌面版
 
-Windows v1.10.1 的智能解析功能与构建说明。
+Windows v1.10.2 的智能解析功能与构建说明。
 
 一个在 Windows 本机运行的账号信息整理与 2FA 智能解析工具。自动识别整条账号记录、纯 Base32 密钥和 Authenticator URI（`otpauth://`），生成对应的验证码并分项复制。
 
-[Windows v1.10.1 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.1/AccountVerificationManager-v1.10.1-win-portable.zip) · [详细使用说明](./使用说明.txt)
+[Windows v1.10.2 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.2/AccountVerificationManager-v1.10.2-win-portable.zip) · [详细使用说明](./使用说明.txt)
 
 ## 使用
 
-1. 从 [Windows v1.10.1 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/v1.10.1) 下载便携压缩包并解压。
+1. 从 [Windows v1.10.2 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/v1.10.2) 下载便携压缩包并解压。
 2. 解压，双击 **账号验证管家.exe**，无需安装或管理员权限。
 3. 粘贴账号记录、纯密钥或 URI，点击 **识别并生成**；也可以点击 **粘贴并解析**，或按 `Ctrl+Enter`。
 4. 点击字段旁的复制按钮，复制账号、密码、密钥或当前验证码。

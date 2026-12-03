@@ -62,7 +62,7 @@ public final class OAuthLogin {
         if(provider==Provider.CLAUDE){Map<String,Object> ac=map(p.get("account"));email=string(ac,"email_address");account=string(ac,"uuid");org=string(map(p.get("organization")),"uuid");}
         if(email.isEmpty()||account.isEmpty()||(provider==Provider.OPENAI&&id.isEmpty()))throw new IllegalArgumentException("授权结果缺少账号身份信息，未生成文件。");
         if(!expectedEmail.isEmpty()&&!expectedEmail.trim().equalsIgnoreCase(email.trim()))throw new IllegalArgumentException("登录账号与选择的历史账号不同，未保留此次凭据。请退出网页中的其他账号后重试。");
-        return new Credential(provider,email,access,refresh,id,account,user,plan,org,now,Math.addExact(now,seconds*1000),clientId());
+        return new Credential(provider,email,access,refresh,id,account,user,plan,org,now,Math.addExact(now,seconds*1000),clientId(),string(p,"token_type"),string(p,"scope"));
     }
     public Credential exchange(String callback)throws IOException {
         Map<String,Object> p=takeExchange(callback);byte[] body=(provider==Provider.OPENAI?form(p):encode(p)).getBytes(StandardCharsets.UTF_8);
@@ -72,14 +72,29 @@ public final class OAuthLogin {
     public static boolean allowsFill(Provider p,URI uri){if(uri==null||!"https".equals(uri.getScheme())||(uri.getPort()!=-1&&uri.getPort()!=443)||uri.getRawUserInfo()!=null)return false;String h=uri.getHost();return p==Provider.OPENAI?"auth.openai.com".equals(h):Arrays.asList("claude.ai","platform.claude.com","console.anthropic.com").contains(h==null?"":h);}
     public static final class Credential {
         public final Provider provider;public final String email,access,refresh,idToken,accountId,userId,plan,organization,clientId;public final long created,expires;
-        public Credential(Provider p,String email,String access,String refresh,String id,String account,String user,String plan,String org,long created,long expires,String clientId){provider=p;this.email=email;this.access=access;this.refresh=refresh;idToken=id;accountId=account;userId=user;this.plan=plan;organization=org;this.created=created;this.expires=expires;this.clientId=clientId;}
-        private static String stamp(long ms){return Instant.ofEpochMilli(ms).toString();}
+        private final String tokenType,scope;
+        private Credential(Provider p,String email,String access,String refresh,String id,String account,String user,String plan,String org,long created,long expires,String clientId,String tokenType,String scope){provider=p;this.email=email;this.access=access;this.refresh=refresh;idToken=id;accountId=account;userId=user;this.plan=plan;organization=org;this.created=created;this.expires=expires;this.clientId=clientId;this.tokenType=tokenType;this.scope=scope;}
+        private static String stamp(long ms){return Instant.ofEpochSecond(Math.floorDiv(ms,1000)).toString();}
         public String export(boolean sub2api){
             if(System.currentTimeMillis()>=expires)throw new IllegalArgumentException("登录令牌已到期，请重新登录后导出。");
-            Map<String,Object> p=object("access_token",access,"refresh_token",refresh,"id_token",idToken,"email",email);
-            if(!sub2api){p.put("type",provider==Provider.OPENAI?"codex":"claude");p.put("last_refresh",stamp(created));p.put("expired",stamp(expires));if(provider==Provider.OPENAI){p.put("account_id",accountId);if(!plan.isEmpty())p.put("plan_type",plan);}else{p.put("account_uuid",accountId);if(!organization.isEmpty())p.put("organization_uuid",organization);}return encode(p);}
-            p.put("client_id",clientId);p.put("expires_at",stamp(expires));if(provider==Provider.OPENAI){p.put("chatgpt_account_id",accountId);if(!userId.isEmpty())p.put("chatgpt_user_id",userId);if(!plan.isEmpty())p.put("plan_type",plan);}else{p.put("account_uuid",accountId);if(!organization.isEmpty())p.put("org_uuid",organization);}
-            Map<String,Object> a=object("name",email,"platform",provider==Provider.OPENAI?"openai":"anthropic","type","oauth","credentials",p,"extra",object("email",email),"concurrency",1,"priority",1,"rate_multiplier",1,"auto_pause_on_expired",true);
+            Map<String,Object> p=object("access_token",access,"refresh_token",refresh);
+            if(!sub2api){p.put("id_token",idToken);p.put("email",email);p.put("type",provider==Provider.OPENAI?"codex":"claude");p.put("last_refresh",stamp(created));p.put("expired",stamp(expires));if(provider==Provider.OPENAI){p.put("account_id",accountId);if(!plan.isEmpty())p.put("plan_type",plan);}else{p.put("account_uuid",accountId);if(!organization.isEmpty())p.put("organization_uuid",organization);}return encode(p);}
+            Map<String,Object> extra;
+            if(provider==Provider.OPENAI){
+                p.put("id_token",idToken);p.put("email",email);
+                p.put("client_id",clientId);p.put("expires_at",stamp(expires));p.put("chatgpt_account_id",accountId);
+                if(!userId.isEmpty())p.put("chatgpt_user_id",userId);
+                if(!plan.isEmpty())p.put("plan_type",plan);
+                extra=object("email",email);
+            }else{
+                // Match the credentials and metadata produced by the Anthropic account form.
+                p.put("expires_at",Math.floorDiv(expires,1000));p.put("expires_in",(expires-created)/1000);
+                p.put("token_type",tokenType);if(!scope.isEmpty())p.put("scope",scope);
+                p.put("account_uuid",accountId);p.put("email_address",email);
+                extra=object("account_uuid",accountId,"email_address",email);
+                if(!organization.isEmpty()){p.put("org_uuid",organization);extra.put("org_uuid",organization);}
+            }
+            Map<String,Object> a=object("name",email,"platform",provider==Provider.OPENAI?"openai":"anthropic","type","oauth","credentials",p,"extra",extra,"concurrency",1,"priority",1,"rate_multiplier",1,"auto_pause_on_expired",true);
             return encode(object("type","sub2api-data","version",1,"exported_at",stamp(System.currentTimeMillis()),"proxies",Collections.emptyList(),"accounts",Collections.singletonList(a)));
         }
     }

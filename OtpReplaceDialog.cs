@@ -112,7 +112,7 @@ namespace AccountSplit2FA
             foreach (string text in choices) { string selected = text; qrChoices.AddAction(QrImageReader.Describe(text), delegate { replacementInput.Text = selected; }); }
             qrChoices.Show(upload, new Point(0, upload.Height));
         }
-        private void Copy(string value, string message) { if (valid != null && !valid()) { Close(); return; } try { Clipboard.SetText(value); feedback.Text = message; feedback.ForeColor = Theme.Muted; } catch (ExternalException) { Error("剪贴板暂时不可用，请重试。"); } }
+        private void Copy(string value, string message) { if (valid != null && !valid()) { Close(); return; } try { SensitiveClipboard.Write(value); feedback.Text = message; feedback.ForeColor = Theme.Muted; } catch (ExternalException) { Error("剪贴板暂时不可用，请重试。"); } }
         private void Error(string message) { feedback.Text = message; feedback.ForeColor = Color.FromArgb(197, 64, 77); }
         protected override bool ProcessDialogKey(Keys keyData) { if (keyData == Keys.Escape) { Close(); return true; } return base.ProcessDialogKey(keyData); }
         protected override void Dispose(bool disposing) { if (disposing) { if (timer != null) timer.Dispose(); if (preview != null) preview.Dispose(); original.Dispose(); } base.Dispose(disposing); }

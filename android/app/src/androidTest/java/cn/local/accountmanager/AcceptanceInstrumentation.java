@@ -7,6 +7,11 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.os.*;
 import android.view.*;
+import android.view.inspector.WindowInspector;
+import android.view.autofill.AutofillId;
+import android.view.autofill.AutofillManager;
+import android.view.autofill.AutofillValue;
+import android.service.autofill.Dataset;
 import android.widget.*;
 import android.util.AtomicFile;
 import java.nio.charset.StandardCharsets;
@@ -23,6 +28,7 @@ import java.net.URI;
 import java.security.KeyStore;
 import java.util.*;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -65,6 +71,8 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             if (exportRotation == null && loginRecovery == null && !legacyAutofill) storageChecks();
             activity = (MainActivity) startActivitySync(new Intent(getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             main(() -> activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
+            // startActivitySync guarantees creation, while Android grants clipboard reads only after window focus.
+            waitForOnMain(() -> activity.hasWindowFocus());
             repository = ((ManagerApplication) activity.getApplication()).history;
             waitFor(repository::loaded);
             clearRepository();
@@ -144,6 +152,23 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             HistoryEntry named = new EncryptedHistoryStore(context, "acceptance-history.bin", "acceptance-history-v1").load().get(0);
             check(named.name.equals("手工记录") && named.password.equals(manual.password) && named.currentCode(59).equals("287082"), "record name persists through real Keystore storage");
             check(!new String(Files.readAllBytes(store.file().toPath()), StandardCharsets.UTF_8).contains("手工记录"), "custom record name is encrypted on disk");
+            if (Build.VERSION.SDK_INT >= 30) {
+                File base = store.file(), saved = new File(base.getPath() + ".fixture");
+                File obstruction = new File(base, "occupied");
+                Files.move(base.toPath(), saved.toPath());
+                boolean rejected = false;
+                try {
+                    Files.createDirectory(base.toPath());
+                    Files.write(obstruction.toPath(), new byte[]{1});
+                    try { store.clear(); } catch (java.io.IOException expected) { rejected = true; }
+                    check(rejected && obstruction.isFile(), "AtomicFile rename failure is reported instead of claiming a successful clear");
+                } finally {
+                    Files.deleteIfExists(obstruction.toPath());
+                    Files.deleteIfExists(base.toPath());
+                    Files.move(saved.toPath(), base.toPath());
+                }
+                check(store.load().get(0).id.equals(named.id), "last committed history remains readable after a failed write");
+            }
             byte[] corrupt = {1, 2, 3, 4, 5}; Files.write(store.file().toPath(), corrupt);
             boolean readFailed = false, writeFailed = false;
             try { store.load(); } catch (Exception expected) { readFailed = true; }
@@ -249,6 +274,10 @@ public final class AcceptanceInstrumentation extends Instrumentation {
         main(() -> { application.registerActivityLifecycleCallbacks(callback); old.recreate(); });
         if (!latch.await(10, TimeUnit.SECONDS)) throw new AssertionError("URI activity recreation timed out");
         activity = next[0]; main(() -> application.unregisterActivityLifecycleCallbacks(callback));
+        waitForOnMain(() -> {
+            AlertDialog replacement = replacementDialog();
+            return activity.hasWindowFocus() || (replacement != null && replacement.getWindow().getDecorView().hasWindowFocus());
+        });
     }
     private void pasteAndClearChecks() throws Exception {
         main(() -> {
@@ -542,7 +571,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             click(R.id.nav_parse);
             check(activity.findViewById(R.id.qr_photo).isEnabled() && activity.findViewById(R.id.qr_upload).isEnabled(), "both QR import actions available");
             check((activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0, "main window blocks screenshots and recordings");
-            check(BuildConfig.VERSION_NAME.equals("1.10.1-qa") && BuildConfig.VERSION_CODE == 11001, "Android synchronized version 1.10.1");
+            check(BuildConfig.VERSION_NAME.equals("1.10.2-qa") && BuildConfig.VERSION_CODE == 11002, "Android synchronized version 1.10.2");
         });
         String uploadText = "otpauth://totp/Upload:uploaded%40example.com?secret=" + SECRET + "&issuer=Upload&algorithm=SHA256&digits=8&period=60";
         File upload = qrFixture(uploadText);
@@ -560,6 +589,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             main(() -> { click(R.id.manual_mode); click(R.id.qr_upload); });
             waitFor(() -> uploadCalled.get() && text(R.id.account).getText().toString().equals("uploaded@example.com"));
             waitFor(() -> repository.entries().size() == 1);
+            waitForOnMain(() -> activity.hasWindowFocus());
             main(() -> {
                 check(uploadCalled.get(), "upload uses system image picker result");
                 check(text(R.id.otp_parameters).getText().toString().contains("SHA256") && text(R.id.code).getText().toString().replace(" ", "").length() == 8, "uploaded QR keeps custom OTP settings");
@@ -592,6 +622,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             waitFor(() -> cameraFailure.get() != null || (cameraCalled.get() && text(R.id.account).getText().toString().equals("photo@example.com")));
             if (cameraFailure.get() != null) throw new AssertionError(cameraFailure.get());
             waitFor(() -> repository.entries().size() == 2);
+            waitForOnMain(() -> activity.hasWindowFocus());
             check(cameraCalled.get() && outputUri.get() != null, "photo capture reads full-resolution output URI");
             main(() -> { click(R.id.copy_code); checkCurrentCode(clipboard(), "photo QR current OTP"); });
             check(repository.entries().get(0).account.equals("photo@example.com"), "photo QR saved to encrypted history");
@@ -691,7 +722,12 @@ public final class AcceptanceInstrumentation extends Instrumentation {
         });
     }
     private AlertDialog replacementDialog() {
-        try { java.lang.reflect.Field field = MainActivity.class.getDeclaredField("replacementEditor"); field.setAccessible(true); return ((OtpReplacementEditor)field.get(activity)).dialog; }
+        try {
+            java.lang.reflect.Field field = MainActivity.class.getDeclaredField("replacementEditor");
+            field.setAccessible(true);
+            OtpReplacementEditor editor = (OtpReplacementEditor) field.get(activity);
+            return editor == null ? null : editor.dialog;
+        }
         catch (Exception error) { throw new AssertionError(error); }
     }
     private void otpReplacementChecks() throws Exception {
@@ -710,6 +746,10 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             check(!dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled(), "empty replacement cannot save");
             check(hasText(dialog.getWindow().getDecorView(), "纯密钥沿用当前参数；URI 采用新参数。"),
                     "empty replacement explains the distinction between a bare secret and a URI");
+        });
+        waitForOnMain(() -> replacementDialog().getWindow().getDecorView().hasWindowFocus());
+        main(() -> {
+            AlertDialog dialog = replacementDialog();
             dialog.findViewById(R.id.replace_otp_old_copy).performClick(); checkCurrentCode(clipboard(), "replacement copies current old OTP");
             check(activity.getSystemService(ClipboardManager.class).getPrimaryClipDescription().getExtras().getBoolean("android.content.extra.IS_SENSITIVE"), "replacement copied OTP is marked sensitive");
             ((EditText)dialog.findViewById(R.id.replace_otp_input)).setText("invalid-key");
@@ -867,13 +907,27 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             check("保存期限：1天（仅首次保存）".contentEquals(expiryButton.getText()), "saving a one-day duration updates the parse page's label");
         });
         recreateActivity();
-        main(() -> {
-            text(R.id.input).setText("second@example.com----Demo----" + SECRET); click(R.id.parse);
+        java.lang.reflect.Field workerField = HistoryRepository.class.getDeclaredField("worker");
+        workerField.setAccessible(true);
+        ExecutorService worker = (ExecutorService) workerField.get(repository);
+        CountDownLatch allowSave = new CountDownLatch(1);
+        worker.execute(() -> {
+            try { allowSave.await(15, TimeUnit.SECONDS); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         });
+        try {
+            main(() -> {
+                text(R.id.input).setText("second@example.com----Demo----" + SECRET); click(R.id.parse);
+            });
+            recreateActivity();
+            main(() -> check(activity.findViewById(R.id.copy_code).isEnabled() && !activity.findViewById(R.id.replace_otp).isEnabled(),
+                    "recreated page retains parsed result while history save is pending"));
+        } finally { allowSave.countDown(); }
         waitFor(() -> repository.entries().size() == 2);
+        waitForOnMain(() -> activity.findViewById(R.id.replace_otp).isEnabled());
         HistoryEntry second = repository.entries().stream().filter(e -> e.account.equals("second@example.com")).findFirst().get();
         main(() -> {
-            check(repository.entries().get(0).id.equals(pinnedId) && text(R.id.account).getText().toString().equals("second@example.com"), "new parse selects actual record with pinned first entry");
+            check(repository.entries().get(0).id.equals(pinnedId) && text(R.id.account).getText().toString().equals("second@example.com"), "save after recreation selects actual record with pinned first entry");
             check(second.expiresAt == second.recognizedAt + TimeUnit.DAYS.toMillis(1), "duration survives rotation and begins at first save time");
             TextView expiryButton = activity.getWindow().getDecorView().findViewWithTag("new-expiration");
             check("保存期限：永久（仅首次保存）".contentEquals(expiryButton.getText()), "first successful save resets the retention label to permanent");
@@ -923,6 +977,31 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             if (!node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, args)) throw new AssertionError("cannot enter synthetic file password");
         }
     }
+    private void submitFilePassword(boolean exporting) throws Exception {
+        if (Build.VERSION.SDK_INT < 29) {
+            enterFilePassword(exporting ? 2 : 1);
+            clickDialog("继续");
+            return;
+        }
+        String title = exporting ? "设置导出文件密码" : "输入导入文件密码";
+        AtomicReference<View> owner = new AtomicReference<>();
+        waitForOnMain(() -> {
+            for (View window : WindowInspector.getGlobalWindowViews()) {
+                if (window.hasWindowFocus() && hasText(window, title) && window.findViewWithTag("文件密码") != null) {
+                    owner.set(window);
+                    return true;
+                }
+            }
+            return false;
+        });
+        main(() -> {
+            View window = owner.get();
+            ((EditText) window.findViewWithTag("文件密码")).setText("Synthetic-file-password-123");
+            if (exporting) ((EditText) window.findViewWithTag("再次输入文件密码")).setText("Synthetic-file-password-123");
+            if (!window.findViewById(android.R.id.button1).performClick()) throw new AssertionError("cannot submit the focused file-password dialog");
+        });
+        waitForOnMain(() -> !owner.get().isAttachedToWindow());
+    }
     private void transferFileChecks() throws Exception {
         main(() -> { click(R.id.nav_parse); click(R.id.auto_mode); text(R.id.input).setText("file@example.com----Demo----" + SECRET); click(R.id.parse); });
         waitFor(() -> repository.entries().size() == 2);
@@ -937,18 +1016,27 @@ public final class AcceptanceInstrumentation extends Instrumentation {
         }}; addMonitor(monitor);
         try {
             main(() -> { click(R.id.nav_history); activity.getWindow().getDecorView().findViewWithTag("history-export").performClick(); });
-            clickDialog("全选 / 取消"); clickDialog("继续"); enterFilePassword(2); clickDialog("继续");
+            clickDialog("全选 / 取消"); clickDialog("继续"); submitFilePassword(true);
             waitFor(() -> exported.get() && file.length() > 88 && text(R.id.status).getText().toString().contains("已导出"));
             check(HistoryTransfer.decrypt(Files.readAllBytes(file.toPath()), "Synthetic-file-password-123").size() == 2, "actual create-document route writes selected encrypted file");
             clearRepository();
             main(() -> activity.getWindow().getDecorView().findViewWithTag("history-import").performClick());
-            enterFilePassword(1);
-            clickDialog("继续");
-            clickDialog("全选 / 取消");
+            submitFilePassword(false);
+            try { clickDialog("全选 / 取消"); }
+            catch (AssertionError failure) {
+                AtomicReference<String> state = new AtomicReference<>();
+                main(() -> state.set(text(R.id.status).getText().toString()));
+                throw new AssertionError("Encrypted import did not show record selection. Status: " + state.get(), failure);
+            }
             clickDialog("继续");
             waitFor(() -> imported.get() && repository.entries().size() == 2);
             check(repository.entries().stream().anyMatch(e -> e.account.equals("file@example.com")), "actual open-document route decrypts and imports selected records");
             check(new EncryptedHistoryStore(getTargetContext()).load().size() == 2, "file import survives encrypted storage reload");
+            byte[] exportedBytes = Files.readAllBytes(file.toPath());
+            Uri uri = FileProvider.getUriForFile(getTargetContext(), getTargetContext().getPackageName() + ".qr-photos", file);
+            main(() -> activity.onActivityResult(205, Activity.RESULT_OK, new Intent().setData(uri)));
+            waitForOnMain(() -> text(R.id.status).getText().toString().contains("导出已中断"));
+            check(Arrays.equals(exportedBytes, Files.readAllBytes(file.toPath())), "picker result without a retained encrypted backup reports interruption and leaves the document unchanged");
         } finally { removeMonitor(monitor); file.delete(); }
     }
     @SuppressWarnings("unchecked") private <T> T loginField(LoginActivity login,String name) {
@@ -1005,11 +1093,13 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             Map<String,Object> account = LoginJson.map(accounts.get(0));
             check("anthropic".equals(account.get("platform")) && "oauth".equals(account.get("type")), step + " identifies the selected account platform");
             credentials = LoginJson.map(account.get("credentials"));
+            check(credentials.get("expires_at") instanceof Number expiry && expiry.longValue() > System.currentTimeMillis() / 1000,
+                    step + " preserves the numeric expiry in the Anthropic sub2api format");
         } else {
             check("claude".equals(json.get("type")), step + " contains the selected CPA format");
         }
         check("rotation-account".equals(credentials.get("account_uuid")), step + " preserves the selected account UUID");
-        check("alice@example.com".equals(credentials.get("email")) && "rotation-access".equals(credentials.get("access_token"))
+        check("alice@example.com".equals(credentials.get(sub ? "email_address" : "email")) && "rotation-access".equals(credentials.get("access_token"))
                 && "rotation-refresh".equals(credentials.get("refresh_token")) && "rotation-org".equals(credentials.get(sub ? "org_uuid" : "organization_uuid")),
                 step + " preserves the synthetic session identity, tokens and organization");
     }
@@ -1193,22 +1283,63 @@ public final class AcceptanceInstrumentation extends Instrumentation {
                 .putExtra("record_id", entry.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
     private void legacyAutofillCopyCheck(HistoryEntry entry) throws Exception {
-        if (Build.VERSION.SDK_INT >= 28) throw new AssertionError("legacyAutofill requires an Android API 26 or 27 device");
+        if (Build.VERSION.SDK_INT >= LoginAutofillService.MIN_AUTOFILL_API) throw new AssertionError("legacyAutofill requires an Android API 26–30 device");
         LoginActivity login = openLogin(entry);
         try {
             main(() -> {
                 Spinner mode = loginField(login, "mode");
+                check(mode.getSelectedItemPosition()==1, "older Android defaults to manual browser login");
                 mode.setSelection(0);
                 Button start = loginField(login, "start");
                 check(start.isEnabled() && "历史账号自动填充".equals(mode.getSelectedItem()), "legacy Android can select automatic login for a valid history record");
                 start.performClick();
                 TextView status = loginField(login, "status");
-                check("此系统无法校验网页的 HTTPS 来源，请选择官方网页手动登录。".contentEquals(status.getText()),
-                        "legacy automatic login displays the exact HTTPS-origin fallback instructions");
+                check(login.getString(R.string.login_one_time_autofill_unavailable).contentEquals(status.getText()),
+                        "legacy automatic login displays the one-time autofill fallback");
                 check(LoginFlow.active == null && mode.isEnabled() && !this.<Button>loginField(login, "finish").isEnabled(),
                         "legacy fallback leaves manual mode available without starting authorization");
             });
         } finally { main(login::finish); waitFor(login::isDestroyed); }
+    }
+    private void loginAutofillChecks() {
+        Map<String,String> emailCode=new HashMap<>();
+        emailCode.put("type","password");
+        emailCode.put("autocomplete","section-login one-time-code");
+        check(LoginAutofillService.role(emailCode,"",false).isEmpty(),"masked email code never receives Android account password");
+        check(LoginAutofillService.role(emailCode,"",true).equals("otp"),"masked authenticator field receives an OTP");
+        check(LoginAutofillService.role(Collections.singletonMap("type","password"),"",false).equals("password"),
+                "current password field remains eligible for Android autofill");
+        check(LoginAutofillService.role(Collections.singletonMap("type","password"),"section-login one-time-code",false).isEmpty(),
+                "Chromium autocomplete hints protect masked email codes without an autocomplete attribute");
+        check(LoginAutofillService.role(Collections.singletonMap("type","password"),"new-password",false).isEmpty(),
+                "Chromium new password hints prevent filling account passwords into registration fields");
+        check(LoginAutofillService.isAuthenticatorPrompt("Email\nCode from your authenticator app")
+                        && !LoginAutofillService.isAuthenticatorPrompt("Authenticator app\nEnter the code from your email"),
+                "Chromium field labels distinguish authenticator codes from email challenges");
+        if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.S){
+            Context context=getTargetContext();
+            AutofillId field=new EditText(context).getAutofillId();
+            ArrayList<AutofillId> ids=new ArrayList<>(List.of(field));
+            PendingIntent first=LoginAutofillService.authentication(context,"synthetic-state",ids,new ArrayList<>(List.of("otp")));
+            PendingIntent second=LoginAutofillService.authentication(context,"synthetic-state",ids,new ArrayList<>(List.of("password")));
+            try{
+                check(!first.equals(second),"two suggestions in one login use independent pending intents");
+                check(!first.isImmutable(),"Android can add its assist structure at authentication");
+                RemoteViews presentation=new RemoteViews(context.getPackageName(),android.R.layout.simple_list_item_1);
+                Dataset dataset=new Dataset.Builder(presentation).setValue(field,AutofillValue.forText("123456")).build();
+                Intent result=LoginFillActivity.oneTimeResult(dataset);
+                check(result.getBooleanExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT_EPHEMERAL_DATASET,false),
+                        "authenticated dataset asks Android to discard its values after filling");
+            }finally{first.cancel();second.cancel();}
+        }
+    }
+    private void loginCallbackRequestChecks() throws Exception {
+        String request="GET /auth/callback?code=synthetic&state=fixture HTTP/1.1\r\nHost: localhost:1455\r\n";
+        check("http://localhost:1455/auth/callback?code=synthetic&state=fixture".equals(LoginFlow.callbackAddress(
+                new java.io.ByteArrayInputStream((request+"\r\n").getBytes(StandardCharsets.US_ASCII)),1455)),
+                "loopback listener reconstructs the complete callback");
+        check(LoginFlow.callbackAddress(new java.io.ByteArrayInputStream(request.getBytes(StandardCharsets.US_ASCII)),1455)==null,
+                "loopback listener ignores an incomplete HTTP request");
     }
     private void coldLoginChecks(HistoryEntry entry) throws Exception {
         ManagerApplication app = (ManagerApplication) activity.getApplication();
@@ -1275,9 +1406,11 @@ public final class AcceptanceInstrumentation extends Instrumentation {
     }
     private void loginChecks() throws Exception {
         HistoryEntry entry=savedLoginRecord();
-        if (Build.VERSION.SDK_INT < 28) legacyAutofillCopyCheck(entry);
+        if (Build.VERSION.SDK_INT < LoginAutofillService.MIN_AUTOFILL_API) legacyAutofillCopyCheck(entry);
+        loginCallbackRequestChecks();
         LoginActivity login=(LoginActivity)startActivitySync(new Intent(getTargetContext(),LoginActivity.class).putExtra("record_id",entry.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         main(()->{
+            loginAutofillChecks();
             login.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             check((login.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0,"login page remains capture protected");
             check(this.<Spinner>loginField(login,"provider").getCount()==2&&this.<Spinner>loginField(login,"mode").getCount()==2,"both providers and both modes on Android");
@@ -1338,7 +1471,13 @@ public final class AcceptanceInstrumentation extends Instrumentation {
         return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
     }
     private void click(int id) { if (!activity.findViewById(id).performClick()) throw new AssertionError("click failed " + id); }
-    private String clipboard() { return activity.getSystemService(ClipboardManager.class).getPrimaryClip().getItemAt(0).getText().toString(); }
+    private String clipboard() {
+        ClipData clip = activity.getSystemService(ClipboardManager.class).getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0 || clip.getItemAt(0).getText() == null) {
+            throw new AssertionError("Clipboard has no text; app window focused=" + activity.hasWindowFocus());
+        }
+        return clip.getItemAt(0).getText().toString();
+    }
     private void checkCurrentCode(String value, String label) {
         checkCode(value, OtpParameters.DEFAULT, label);
     }

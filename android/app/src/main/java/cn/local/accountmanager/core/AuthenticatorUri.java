@@ -16,6 +16,14 @@ public final class AuthenticatorUri {
     private AuthenticatorUri() {}
 
     public static AccountData parse(String text) {
+        return parse(text, null);
+    }
+
+    static AccountData parseRecordBackup(String text, String outerAccount) {
+        return parse(text, outerAccount);
+    }
+
+    private static AccountData parse(String text, String outerAccount) {
         final URI uri;
         try { uri = new URI(text); }
         catch (URISyntaxException e) { throw new IllegalArgumentException("Authenticator URI 格式不正确，请粘贴完整的 otpauth://totp/ 链接。"); }
@@ -43,7 +51,15 @@ public final class AuthenticatorUri {
         if (secret == null || secret.isEmpty()) throw new IllegalArgumentException("Authenticator URI 缺少 secret 密钥参数。");
         if (parameters.containsKey("counter")) throw new IllegalArgumentException("TOTP URI 不应包含 HOTP 的 counter 参数。");
         String path = uri.getRawPath();
-        String label = decode(path == null ? "" : path.startsWith("/") ? path.substring(1) : path).trim();
+        String label = decode(path == null ? "" : path.startsWith("/") ? path.substring(1) : path);
+        if (outerAccount != null && unsafeLabelAccount(outerAccount)) {
+            // Older backups duplicated the outer account in the URI label. All exporters
+            // also wrote any actual issuer in the query, so an exact duplicate is redundant.
+            String issuerValue = parameters.getOrDefault("issuer", "");
+            String duplicate = issuerValue.isEmpty() ? outerAccount : issuerValue + ":" + outerAccount;
+            if (label.equals(duplicate)) label = "";
+        }
+        label = label.trim();
         int colon = label.indexOf(':');
         String labelIssuer = colon < 0 ? "" : label.substring(0, colon).trim();
         String account = (colon < 0 ? label : label.substring(colon + 1)).trim();
@@ -94,10 +110,15 @@ public final class AuthenticatorUri {
     }
 
     public static String format(AccountData data) {
-        String label = data.issuer.isEmpty() ? data.account : data.issuer + ":" + data.account;
+        String account = data.kind == AccountData.Kind.RECORD && unsafeLabelAccount(data.account) ? "" : data.account;
+        String label = data.issuer.isEmpty() ? account : data.issuer + ":" + account;
         return "otpauth://totp/" + encode(label) + "?secret=" + data.secret
                 + (data.issuer.isEmpty() ? "" : "&issuer=" + encode(data.issuer))
                 + "&algorithm=" + data.otp.algorithm + "&digits=" + data.otp.digits + "&period=" + data.otp.period;
+    }
+
+    private static boolean unsafeLabelAccount(String value) {
+        return value.indexOf(':') >= 0 || value.chars().anyMatch(Character::isISOControl);
     }
 
     private static String encode(String value) {

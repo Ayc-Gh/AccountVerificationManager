@@ -65,6 +65,23 @@ internal static class SmartTests
             using (AccountData again = SmartParser.Parse(data.OriginalText())) Check(again.Password == "pass*" && again.Code(59) == data.Code(59), "record URI round trip");
         }
         using (AccountData data = SmartParser.Parse("demo@example.com|***pass|inside***|" + uri, "|")) Check(data.Password == "***pass|inside***", "manual record with URI");
+        foreach (string delimiter in new string[] { "----", "|" })
+        {
+            string manual = delimiter == "|" ? delimiter : null;
+            string accountPrefix = "demo@example.com" + delimiter;
+            string password = "pass" + delimiter + "otpauth://literal";
+            using (AccountData data = SmartParser.Parse(accountPrefix + password + delimiter + Secret, manual))
+                Check(data.Password == password && data.Secret == Secret, "URI-shaped text inside password stays literal: " + delimiter);
+            using (AccountData data = SmartParser.Parse(accountPrefix + "literal otpauth://password" + delimiter + Secret, manual))
+                Check(data.Password == "literal otpauth://password" && data.Secret == Secret, "embedded URI marker does not truncate password: " + delimiter);
+            using (AccountData data = SmartParser.Parse(accountPrefix + password + delimiter + "  " + uri, manual))
+                Check(data.Password == password && data.UsesUri && data.Digits == 8, "terminal URI follows a URI-shaped password fragment: " + delimiter);
+        }
+        using (AccountData data = SmartParser.Parse("demo@example.com | pass | " + uri, " | "))
+            Check(data.Password == "pass" && data.Digits == 8, "manual URI delimiter may end in whitespace");
+        using (AccountData data = SmartParser.Parse("otpauth://totp/alice?secret=" + Secret + "&issuer=Example%3AEU"))
+        using (AccountData restored = SmartParser.Parse(data.OriginalText()))
+            Check(restored.Account == "alice" && restored.Issuer == "Example:EU", "issuer colons are preserved without changing the Windows URI account");
         using (AccountData data = SmartParser.Parse("otpauth://hotp/demo@example.com?secret=" + Secret + "&counter=1"))
         {
             Check(data.OtpKind == OtpKind.Hotp && data.Counter == 1, "HOTP detection");

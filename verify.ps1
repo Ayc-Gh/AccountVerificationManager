@@ -3,7 +3,8 @@ param(
     [string]$Platform = 'All',
     [string]$JdkPath = $env:JAVA_HOME,
     [string]$SdkPath = $env:ANDROID_HOME,
-    [switch]$Offline
+    [switch]$Offline,
+    [switch]$Qa
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -21,15 +22,10 @@ if ($Platform -eq 'All' -or $Platform -eq 'Windows') {
         Tee-Object -FilePath (Join-Path $logDirectory 'windows-build.log')
 }
 if ($Platform -eq 'All' -or $Platform -eq 'Android') {
-    # This is an already published app: never silently generate a replacement key.
-    foreach ($name in @('release.jks', 'release.properties')) {
-        if (-not (Test-Path -LiteralPath (Join-Path $projectRoot "android\signing\$name"))) {
-            throw 'Restore the current android/signing directory before building a release.'
-        }
-    }
     if (-not $JdkPath -or -not $SdkPath) {
         throw 'Set JdkPath and SdkPath in local-build.psd1 or pass them as parameters.'
     }
-    & (Join-Path $projectRoot 'android\build.ps1') -JdkPath $JdkPath -SdkPath $SdkPath -Offline:$Offline 2>&1 |
-        Tee-Object -FilePath (Join-Path $logDirectory 'android-build.log')
+    $androidLog = if ($Qa) { 'android-qa-build.log' } else { 'android-build.log' }
+    & (Join-Path $projectRoot 'android\build.ps1') -JdkPath $JdkPath -SdkPath $SdkPath -Offline:$Offline -Qa:$Qa 2>&1 |
+        Tee-Object -FilePath (Join-Path $logDirectory $androidLog)
 }

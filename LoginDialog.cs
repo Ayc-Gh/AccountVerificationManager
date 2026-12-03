@@ -43,7 +43,8 @@ namespace AccountSplit2FA
             FormClosed += delegate { expiry.Stop(); expiry.Dispose(); StopLogin(); callback.Clear(); };
         }
         private void SetNotice(string text, bool error) { if (!IsDisposed) { feedback.Text = text; feedback.ForeColor = error ? Color.Firebrick : Theme.Muted; } }
-        private void StopLogin() { generation++; login = null; credential = null; exchanging = false; cpa.Enabled = sub.Enabled = finish.Enabled = false; start.Enabled = provider.Enabled = mode.Enabled = true; if (server != null) { server.Dispose(); server = null; } if (browser != null) { browser.Dispose(); browser = null; } callback.Clear(); }
+        private void StopLogin() { generation++; login = null; credential = null; exchanging = false; cpa.Enabled = sub.Enabled = finish.Enabled = false; start.Enabled = provider.Enabled = mode.Enabled = true; start.Text = "打开官方网页"; if (server != null) { server.Dispose(); server = null; } if (browser != null) { browser.Dispose(); browser = null; } callback.Clear(); }
+        private bool LoginIsCurrent() { return login != null && DateTime.UtcNow < login.Deadline && current() != null; }
         private async Task StartLogin() {
             StopLogin(); HistoryEntry entry = current(); if (entry == null || String.IsNullOrWhiteSpace(entry.Account)) { SetNotice("请先选择包含账号的未到期历史记录。", true); return; }
             if (mode.SelectedIndex == 0 && entry.Password.Length == 0) { SetNotice("这条记录没有密码，请选择手动登录。", true); return; }
@@ -57,11 +58,13 @@ namespace AccountSplit2FA
         }
         private async Task Complete(string address) {
             if (login == null || exchanging || credential != null) return;
+            callback.Clear();
+            if (!LoginIsCurrent()) { StopLogin(); SetNotice("记录失效或登录超时，请重新开始。", true); return; }
             try { login.ValidateCallback(address); } catch (FormatException e) { if (login.IsDenial(address)) StopLogin(); SetNotice(e.Message, true); return; }
             int stamp = generation; OAuthLogin flow = login; exchanging = true; start.Enabled = finish.Enabled = false; callback.Clear(); SetNotice("正在向官方授权服务交换凭据…", false);
             try {
                 LoginCredential result = await Task.Run(() => flow.Exchange(address)); if (IsDisposed || stamp != generation) return;
-                if (current() == null) { StopLogin(); SetNotice("历史记录已失效，未保留授权结果。", true); return; }
+                if (!LoginIsCurrent()) { StopLogin(); SetNotice("记录失效或登录超时，未保留授权结果。", true); return; }
                 credential = result; cpa.Enabled = sub.Enabled = true; start.Enabled = true;
                 if (server != null) { server.Dispose(); server = null; } if (browser != null) { browser.Dispose(); browser = null; }
                 SetNotice("登录成功：" + result.Email + "\n可以分别生成两种文件；JSON 含可用登录令牌，请妥善保管。", false);
@@ -69,11 +72,11 @@ namespace AccountSplit2FA
             finally { if (!IsDisposed && stamp == generation) exchanging = false; }
         }
         private void Export(bool sub2api) {
-            if (credential == null || current() == null) { StopLogin(); return; }
+            if (credential == null || !LoginIsCurrent()) { StopLogin(); SetNotice("记录失效或登录超时，请重新开始。", true); return; }
             try {
                 using (SaveFileDialog save = new SaveFileDialog { Title = "保存登录凭据（含明文令牌）", Filter = "JSON 文件 (*.json)|*.json", FileName = (sub2api ? "sub2api-" : credential.Provider == LoginProvider.OpenAI ? "codex-" : "claude-") + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json" }) {
                     if (save.ShowDialog(this) != DialogResult.OK) return;
-                    if (credential == null || current() == null) throw new FormatException("记录已失效，请重新登录。");
+                    if (credential == null || !LoginIsCurrent()) throw new FormatException("记录失效或登录超时，请重新开始。");
                     string json = credential.Export(sub2api), temporary = save.FileName + ".tmp." + Guid.NewGuid().ToString("N");
                     try { File.WriteAllText(temporary, json, new UTF8Encoding(false)); if (File.Exists(save.FileName)) File.Replace(temporary, save.FileName, null); else File.Move(temporary, save.FileName); } finally { if (File.Exists(temporary)) File.Delete(temporary); }
                 }

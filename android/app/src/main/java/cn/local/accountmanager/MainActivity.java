@@ -15,6 +15,7 @@ import android.widget.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import java.io.*;
+import java.util.function.Consumer;
 import cn.local.accountmanager.core.*;
 import cn.local.accountmanager.storage.HistoryRepository;
 import cn.local.accountmanager.qr.QrImportActivity;
@@ -23,14 +24,20 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     private static final int QR_IMPORT = 202;
     private static final int QR_REPLACE = 203;
     private static final int HISTORY_IMPORT = 204, HISTORY_EXPORT = 205;
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private byte[] pendingExport;
-    private boolean transferBusy;
+    private RetainedTask<TransferOutcome> transferTask;
+    private RetainedTask<String> recordSave;
+    private RetentionPeriod submittedRetention;
+    private boolean resumed;
     private int background, surface, ink, muted, line, subtle, accent, tint, danger;
     private final Handler timer = new Handler(Looper.getMainLooper());
     private HistoryRepository history;
     private LinearLayout root, historyList, manualBox;
     private ScrollView parsePage, historyPage;
     private TextView status, code, countdown, account, password, secret, issuer, otpBadge, otpIdentity, countLabel, historyNotice, copyUri;
+    private String historyMessage;
+    private boolean historyMessageError;
     private TextView autoButton, manualButton, parseNav, historyNav, clearHistory, showPassword, detected;
     private EditText input, separator;
     private Track track;
@@ -41,19 +48,32 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     private TextView replaceOtpButton, expiryButton;
     private RetentionPeriod newRetention;
     private boolean automatic = true, suppress, passwordVisible, historyVisible;
-    private long lastStep = -1, editVersion;
+    private long lastStep = -1;
     private String selectedId = "";
     private final Runnable tick = new Runnable() {
         @Override public void run() { ensureCurrentRecord(); updateCode(); timer.postDelayed(this, 200); }
     };
     private static final class Session {
         String input, separator, selected;
-        RetentionPeriod newRetention;
+        RetentionPeriod newRetention, submittedRetention;
         byte[] pendingExport;
+        RetainedTask<TransferOutcome> transferTask;
+        RetainedTask<String> recordSave;
         boolean auto, history;
         HistoryEntry result;
         OtpReplacementEditor.Draft replacement;
     }
+    private static final class RetainedTask<T> {
+        T result;
+        boolean finished;
+        Runnable listener;
+        void complete(T value) {
+            result = value;
+            finished = true;
+            if (listener != null) listener.run();
+        }
+    }
+    private record TransferOutcome(byte[] encrypted, List<HistoryEntry> decoded, String message, boolean error) {}
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -79,6 +99,10 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
             pendingExport = previous.pendingExport; newRetention = previous.newRetention; refreshExpiryButton(); selectedId = previous.selected; suppress = false; renderMode();
             if (previous.result != null) { data = previous.result.open(); showResult(); }
             switchPage(previous.history);
+            recordSave = previous.recordSave; submittedRetention = previous.submittedRetention;
+            if (recordSave != null) { recordSave.listener = this::completeRecordSave; completeRecordSave(); }
+            transferTask = previous.transferTask;
+            if (transferTask != null) transferTask.listener = this::completeTransferTask;
         } else if (state != null) switchPage(state.getBoolean("history"));
         changed();
         if (previous != null && previous.replacement != null) openReplacement(previous.replacement);
@@ -242,10 +266,8 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         heading.addView(clearHistory, size(88, 48)); content.addView(heading);
         countLabel = text("0 / 10 条 · 点击记录恢复", 12, muted, false); countLabel.setPadding(0, dp(8), 0, dp(12)); content.addView(countLabel);
         LinearLayout transfer = horizontal();
-        TextView importButton = button("加密导入", tint, accent, 13, () -> {
-            if (transferBusy) { setStatus("正在处理文件，请稍候。", false); return; }
-            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), HISTORY_IMPORT);
-        }); importButton.setTag("history-import");
+        TextView importButton = button("加密导入", tint, accent, 13, this::pickHistoryImport);
+        importButton.setTag("history-import");
         TextView exportButton = button("多选导出", tint, accent, 13, this::exportHistory); exportButton.setTag("history-export");
         transfer.addView(importButton, new LinearLayout.LayoutParams(0, dp(48), 1)); transfer.addView(exportButton, new LinearLayout.LayoutParams(0, dp(48), 1)); content.addView(transfer);
         historyNotice = text("", 12, danger, false); historyNotice.setPadding(dp(12), dp(12), dp(12), dp(12));
@@ -263,9 +285,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         replaceOtpButton.setAlpha(replaceOtpButton.isEnabled() ? 1f : .4f);
         countLabel.setText(getString(R.string.history_count, entries.size()));
         historyNav.setText(entries.isEmpty() ? getString(R.string.history_nav) : getString(R.string.history_nav_count, entries.size()));
-        historyNotice.setVisibility(history.failed() ? View.VISIBLE : View.GONE);
-        historyNotice.setTextColor(danger);
-        historyNotice.setText("历史记录读取或保存失败，原文件已保留。可重试，或明确清空历史后重新保存。");
+        refreshHistoryNotice();
         clearHistory.setEnabled(history.loaded()); clearHistory.setAlpha(history.loaded() ? 1f : .45f);
         historyList.removeAllViews();
         if (entries.isEmpty()) {
@@ -315,46 +335,90 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         }
     }
 
+    private boolean transferringHistory() {
+        if (transferTask == null && pendingExport == null) return false;
+        setStatus("正在处理文件，请稍候。", false);
+        return true;
+    }
+    private void pickHistoryImport() {
+        if (transferringHistory()) return;
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), HISTORY_IMPORT);
+        } catch (ActivityNotFoundException | SecurityException e) { setStatus("无法打开文件选择器。", true); }
+    }
     private void exportHistory() {
-        if (transferBusy) { setStatus("正在处理文件，请稍候。", false); return; }
+        if (transferringHistory()) return;
+        if (history.entries().isEmpty()) { setStatus("没有可导出的历史记录。", true); return; }
         TransferDialogs.select(this, "选择导出的记录", history.entries(), chosen -> TransferDialogs.password(this, true, password -> {
             List<HistoryEntry> current = new ArrayList<>();
             for (HistoryEntry e : chosen) { HistoryEntry found = history.find(e.id); if (found == null) { setStatus("所选记录已到期或被删除，请重新选择。", true); return; } current.add(found); }
-            transferBusy = true; setStatus("正在加密导出…", false);
+            RetainedTask<TransferOutcome> task = startTransferTask("正在加密导出…");
             new Thread(() -> {
-                byte[] result = null; String error = null;
-                try { result = HistoryTransfer.encrypt(current, password); } catch (Exception e) { error = "加密导出失败，请确认所选记录尚未到期。"; }
-                final byte[] encrypted = result; final String message = error;
-                runOnUiThread(() -> {
-                    transferBusy = false; if (isDestroyed()) return;
-                    if (message != null) { setStatus(message, true); return; }
-                    pendingExport = encrypted;
-                    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, "账号验证管家-" + new SimpleDateFormat("yyyyMMdd-HHmm", Locale.CHINA).format(new Date()) + ".avmx"), HISTORY_EXPORT);
-                });
+                TransferOutcome outcome;
+                try { outcome = new TransferOutcome(HistoryTransfer.encrypt(current, password), null, null, false); }
+                catch (Exception e) { outcome = new TransferOutcome(null, null, "加密导出失败，请确认所选记录尚未到期。", true); }
+                postTransferResult(task, outcome);
             }, "history-encrypt").start();
         }));
     }
     private void importHistory(android.net.Uri uri, String password) {
-        if (transferBusy) return; transferBusy = true; setStatus("正在解密文件…", false);
+        if (transferringHistory()) return;
+        RetainedTask<TransferOutcome> task = startTransferTask("正在解密文件…");
+        ContentResolver resolver = getApplicationContext().getContentResolver();
         new Thread(() -> {
-            List<HistoryEntry> result = null; String error = null;
-            try (InputStream in = getContentResolver().openInputStream(uri); ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+            TransferOutcome outcome;
+            try (InputStream in = resolver.openInputStream(uri); ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
                 if (in == null) throw new IOException("无法读取文件。"); byte[] buffer = new byte[4096]; int count;
                 while ((count = in.read(buffer)) != -1) { if (bytes.size() + count > HistoryTransfer.MAX_BYTES) throw new IOException("文件超过 2 MB。"); bytes.write(buffer, 0, count); }
-                result = HistoryTransfer.decrypt(bytes.toByteArray(), password);
-            } catch (Exception e) { error = e instanceof IOException || e instanceof IllegalArgumentException ? e.getMessage() : "密码错误或文件已损坏。"; }
-            final List<HistoryEntry> decoded = result; final String message = error;
-            runOnUiThread(() -> {
-                transferBusy = false; if (isDestroyed()) return;
-                if (decoded == null) { setStatus(message == null ? "导入失败，请重试。" : message, true); return; }
-                TransferDialogs.select(this, "选择导入的记录", decoded, chosen -> {
-                    try { HistoryModel.importEntries(history.entries(), chosen, System.currentTimeMillis()); }
-                    catch (IllegalArgumentException e) { setStatus(e.getMessage(), true); return; }
-                    int before = history.entries().size();
-                    history.importEntries(chosen, success -> { if (isDestroyed()) return; changed(); setStatus(success ? "已导入 " + Math.max(0, history.entries().size() - before) + " 条；重复或到期记录已跳过。" : "导入失败，现有历史已保留。请检查容量后重试。", !success); });
+                outcome = new TransferOutcome(null, HistoryTransfer.decrypt(bytes.toByteArray(), password), null, false);
+            } catch (Exception e) {
+                String message = e instanceof IllegalArgumentException ? e.getMessage() : null;
+                if (e instanceof IOException && e.getMessage() != null && !e.getMessage().trim().isEmpty()) message = e.getMessage();
+                outcome = new TransferOutcome(null, null, message == null ? "无法读取或解密文件，请检查文件和密码。" : message, true);
+            }
+            postTransferResult(task, outcome);
+        }, "history-decrypt").start();
+    }
+    private RetainedTask<TransferOutcome> startTransferTask(String message) {
+        RetainedTask<TransferOutcome> task = new RetainedTask<>();
+        task.listener = this::completeTransferTask;
+        transferTask = task;
+        setStatus(message, false);
+        return task;
+    }
+    private static void postTransferResult(RetainedTask<TransferOutcome> task, TransferOutcome outcome) {
+        MAIN.post(() -> task.complete(outcome));
+    }
+    private void completeTransferTask() {
+        if (!resumed || isFinishing() || transferTask == null || !transferTask.finished) return;
+        TransferOutcome outcome = transferTask.result;
+        transferTask.listener = null; transferTask = null;
+        if (outcome.encrypted() != null) {
+            pendingExport = outcome.encrypted();
+            String filename = "账号验证管家-" + new SimpleDateFormat("yyyyMMdd-HHmm", Locale.CHINA).format(new Date()) + ".avmx";
+            try {
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, filename), HISTORY_EXPORT);
+            } catch (ActivityNotFoundException | SecurityException e) {
+                pendingExport = null;
+                setStatus("无法打开文件保存位置。", true);
+            }
+        } else if (outcome.decoded() != null) {
+            List<HistoryEntry> active = HistoryModel.active(outcome.decoded(), System.currentTimeMillis());
+            if (active.isEmpty()) { setStatus("备份中没有未到期的记录。", true); return; }
+            TransferDialogs.select(this, "选择导入的记录", active, chosen -> {
+                try { HistoryModel.importEntries(history.entries(), chosen, System.currentTimeMillis()); }
+                catch (IllegalArgumentException e) { setStatus(e.getMessage(), true); return; }
+                int before = history.entries().size();
+                RetainedTask<TransferOutcome> task = startTransferTask("正在导入记录…");
+                HistoryRepository repository = history;
+                repository.importEntries(chosen, success -> {
+                    int added = Math.max(0, repository.entries().size() - before);
+                    String message = success ? "已导入 " + added + " 条；重复或到期记录已跳过。" : "导入失败，现有历史已保留。请检查容量后重试。";
+                    task.complete(new TransferOutcome(null, null, message, !success));
                 });
             });
-        }, "history-decrypt").start();
+        } else setStatus(outcome.message(), outcome.error());
     }
 
     private String expiryButtonText() {
@@ -366,7 +430,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     }
     private boolean ensureCurrentRecord() {
         if (!selectedId.isEmpty() && history.loaded() && history.find(selectedId) == null) {
-            editVersion++; selectedId = ""; resetResult(); input.setText("");
+            resetResult(); input.setText("");
             if (replacementEditor != null) { replacementEditor.close(); replacementEditor = null; }
             setStatus("当前记录已到期或被删除，内容已清除。", true); return false;
         }
@@ -435,8 +499,10 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         manualBox.setVisibility(automatic ? View.GONE : View.VISIBLE);
         detected.setText(automatic ? "自动区分账号记录、纯密钥和 Authenticator URI" : "账号记录按分隔符拆分；纯密钥和 URI 仍会智能识别");
     }
-    private void invalidateResult(String message) { editVersion++; resetResult(); setStatus(message, false); }
+    private void invalidateResult(String message) { resetResult(); setStatus(message, false); }
     private void resetResult() {
+        if (recordSave != null) { recordSave.listener = null; recordSave = null; }
+        submittedRetention = null;
         if (data != null) { data.close(); data = null; }
         selectedId = ""; if (replaceOtpButton != null) { replaceOtpButton.setEnabled(false); replaceOtpButton.setAlpha(.4f); }
         lastStep = -1; passwordVisible = false;
@@ -483,7 +549,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         track.fraction = remaining / (float) period; track.warning = remaining <= 5; track.invalidate();
     }
     private void parseInput() {
-        editVersion++; final long version = editVersion; resetResult();
+        resetResult();
         try {
             data = SmartParser.parse(input.getText().toString(), automatic ? null : separator.getText().toString());
             showResult(); hideKeyboard();
@@ -496,12 +562,22 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
                     setStatus("解析成功；十条历史均已置顶，请先取消置顶或删除一条再保存。", true); return;
                 }
             }
-            history.recordWithRetention(data, automatic, newRetention, success -> {
-                if (isDestroyed() || editVersion != version) return;
-                if (success) { for (HistoryEntry e : history.entries()) if (HistoryModel.matches(e, data)) { selectedId = e.id; break; } newRetention = null; refreshExpiryButton(); changed(); }
-                else setStatus("解析成功，但历史保存失败。原文件已保留，请前往历史页查看。", true);
-            });
+            recordSave = new RetainedTask<>();
+            recordSave.listener = this::completeRecordSave;
+            submittedRetention = newRetention;
+            history.recordWithRetention(data, automatic, submittedRetention, recordSave::complete);
         } catch (IllegalArgumentException e) { setStatus(e.getMessage(), true); }
+    }
+    private void completeRecordSave() {
+        if (recordSave == null || !recordSave.finished) return;
+        String id = recordSave.result;
+        recordSave.listener = null; recordSave = null;
+        if (id != null) {
+            selectedId = id;
+            if (newRetention == submittedRetention) { newRetention = null; refreshExpiryButton(); }
+            changed();
+        } else setStatus("解析成功，但历史保存失败。原文件已保留，请前往历史页查看。", true);
+        submittedRetention = null;
     }
     private void pasteAndParse() {
         try {
@@ -541,15 +617,22 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         }
         if (request == HISTORY_EXPORT) {
             byte[] encrypted = pendingExport; pendingExport = null;
-            if (result == RESULT_OK && intent != null && intent.getData() != null && encrypted != null) {
-                android.net.Uri uri = intent.getData(); transferBusy = true;
-                new Thread(() -> {
-                    String error = null;
-                    try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) { if (out == null) throw new IOException(); out.write(encrypted); out.flush(); }
-                    catch (Exception e) { error = "导出文件写入失败，请重试。"; }
-                    final String message = error; runOnUiThread(() -> { transferBusy = false; if (!isDestroyed()) setStatus(message == null ? "加密文件已导出。" : message, message != null); });
-                }, "history-export-write").start();
-            } return;
+            if (result != RESULT_OK) { if (encrypted != null) setStatus("已取消导出。", false); return; }
+            if (encrypted == null) { setStatus("导出已中断，未写入文件。请重新加密导出。", true); return; }
+            if (intent == null || intent.getData() == null) { setStatus("未取得导出文件位置，请重试。", true); return; }
+            android.net.Uri uri = intent.getData();
+            ContentResolver resolver = getApplicationContext().getContentResolver();
+            RetainedTask<TransferOutcome> task = startTransferTask("正在写入加密文件…");
+            new Thread(() -> {
+                String message = "加密文件已导出。";
+                boolean error = false;
+                try (OutputStream out = resolver.openOutputStream(uri, "wt")) {
+                    if (out == null) throw new IOException();
+                    out.write(encrypted);
+                } catch (Exception e) { message = "导出文件写入失败，请重试。"; error = true; }
+                postTransferResult(task, new TransferOutcome(null, null, message, error));
+            }, "history-export-write").start();
+            return;
         }
         if (request == QR_REPLACE) {
             if (replacementEditor == null || intent == null) return;
@@ -573,7 +656,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     private void restore(HistoryEntry e) {
         e = history.find(e.id);
         if (e == null) { changed(); setStatus("记录已到期或被移除。", true); return; }
-        editVersion++; resetResult(); suppress = true; automatic = e.automatic;
+        resetResult(); suppress = true; automatic = e.automatic;
         if (e.kind == AccountData.Kind.RECORD) separator.setText(e.firstSeparator);
         input.setText(e.originalText()); suppress = false;
         renderMode(); data = e.open(); selectedId = e.id; showResult(); changed(); switchPage(false);
@@ -612,8 +695,16 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     private void setStatus(String message, boolean error) {
         status.setText(message); status.setTextColor(error ? danger : accent);
         if (historyVisible) {
-            historyNotice.setText(message); historyNotice.setTextColor(error ? danger : accent); historyNotice.setVisibility(View.VISIBLE);
+            historyMessage = message;
+            historyMessageError = error;
+            refreshHistoryNotice();
         }
+    }
+    private void refreshHistoryNotice() {
+        boolean failed = history.failed();
+        historyNotice.setVisibility(historyMessage != null || failed ? View.VISIBLE : View.GONE);
+        historyNotice.setTextColor(historyMessage != null && !historyMessageError ? accent : danger);
+        historyNotice.setText(historyMessage != null ? historyMessage : "历史记录读取或保存失败，原文件已保留。可重试，或明确清空历史后重新保存。");
     }
     private void switchPage(boolean showHistory) {
         historyVisible = showHistory; parsePage.setVisibility(showHistory ? View.GONE : View.VISIBLE); historyPage.setVisibility(showHistory ? View.VISIBLE : View.GONE);
@@ -626,11 +717,20 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     }
     private static String preview(String s) { String value = s.replace("\t", "\\t"); return "「" + (value.length() > 12 ? value.substring(0, 12) + "…" : value) + "」"; }
     @Override protected void onStart() { super.onStart(); history.listen(this); history.load(); changed(); timer.post(tick); }
+    @Override protected void onResume() { super.onResume(); resumed = true; completeTransferTask(); }
+    @Override protected void onPause() { resumed = false; super.onPause(); }
     @Override protected void onStop() { timer.removeCallbacksAndMessages(null); history.unlisten(this); passwordVisible = false; renderPassword(); super.onStop(); }
-    @Override protected void onDestroy() { if (replacementEditor != null) replacementEditor.close(); if (data != null) data.close(); super.onDestroy(); }
+    @Override protected void onDestroy() {
+        if (recordSave != null) recordSave.listener = null;
+        if (transferTask != null) transferTask.listener = null;
+        if (replacementEditor != null) replacementEditor.close();
+        if (data != null) data.close();
+        super.onDestroy();
+    }
     @Override protected void onSaveInstanceState(Bundle out) { out.putBoolean("history", historyVisible); super.onSaveInstanceState(out); }
     @Override public Object onRetainNonConfigurationInstance() {
         Session s = new Session(); s.input = input.getText().toString(); s.separator = separator.getText().toString(); s.auto = automatic; s.history = historyVisible; s.selected = selectedId; s.newRetention = newRetention; s.pendingExport = pendingExport;
+        s.recordSave = recordSave; s.submittedRetention = submittedRetention; s.transferTask = transferTask;
         if (data != null) s.result = HistoryEntry.fromData("", data, automatic, 0);
         if (replacementEditor != null) s.replacement = replacementEditor.retainedDraft();
         return s;

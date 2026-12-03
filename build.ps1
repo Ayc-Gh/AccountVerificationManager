@@ -10,31 +10,8 @@ $releaseDir = Join-Path $projectDir $OutputDirectory
 $checksDir = Join-Path $projectDir '.checks'
 New-Item -ItemType Directory -Path $releaseDir,$checksDir -Force | Out-Null
 
-# Build an original icon locally, without any downloaded assets.
-Add-Type -AssemblyName System.Drawing
 $iconPath = Join-Path $projectDir 'app.ico'
-$bitmap = [System.Drawing.Bitmap]::new(64, 64)
-$graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-$graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-$graphics.Clear([System.Drawing.Color]::FromArgb(44, 94, 235))
-$pen = [System.Drawing.Pen]::new([System.Drawing.Color]::White, 5)
-$pen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
-$pen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
-$graphics.DrawLine($pen, 16, 17, 48, 17)
-$graphics.DrawLine($pen, 16, 32, 35, 32)
-$graphics.DrawLine($pen, 16, 47, 27, 47)
-$graphics.DrawLine($pen, 40, 39, 48, 47)
-$graphics.DrawLine($pen, 48, 47, 40, 55)
-$pngStream = [System.IO.MemoryStream]::new()
-$bitmap.Save($pngStream, [System.Drawing.Imaging.ImageFormat]::Png)
-$pngData = $pngStream.ToArray()
-$iconStream = [System.IO.File]::Create($iconPath)
-$writer = [System.IO.BinaryWriter]::new($iconStream)
-$writer.Write([uint16]0); $writer.Write([uint16]1); $writer.Write([uint16]1)
-$writer.Write([byte]64); $writer.Write([byte]64); $writer.Write([byte]0); $writer.Write([byte]0)
-$writer.Write([uint16]1); $writer.Write([uint16]32)
-$writer.Write([uint32]$pngData.Length); $writer.Write([uint32]22); $writer.Write($pngData)
-$writer.Dispose(); $pngStream.Dispose(); $pen.Dispose(); $graphics.Dispose(); $bitmap.Dispose()
+if (-not (Test-Path -LiteralPath $iconPath -PathType Leaf)) { throw 'The application icon was not found.' }
 
 $corePath = Join-Path $projectDir 'Core.cs'
 $qrPath = Join-Path $projectDir 'QrImport.cs'

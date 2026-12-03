@@ -25,15 +25,20 @@ public final class AccountParser {
         if (text.indexOf('\r') >= 0 || text.indexOf('\n') >= 0)
             throw new IllegalArgumentException("每次请粘贴一条账号记录，不要包含多行内容。");
         Span first, last;
+        List<Span> uriSeparators = new ArrayList<>();
         int scanEnd = text.length();
-        int uriIndex = text.toLowerCase(java.util.Locale.ROOT).indexOf("otpauth://");
-        if (uriIndex > 0) scanEnd = uriIndex;
-        else while (scanEnd > 0 && (text.charAt(scanEnd - 1) == '=' || Base32.whitespace(text.charAt(scanEnd - 1)))) scanEnd--;
+        while (scanEnd > 0 && (text.charAt(scanEnd - 1) == '=' || Base32.whitespace(text.charAt(scanEnd - 1)))) scanEnd--;
         if (manualSeparator == null) {
             List<Span> spans = findSeparators(text, scanEnd);
             if (spans.size() < 2) throw new IllegalArgumentException("未找到两处分隔符。自动模式需要连续 3 个及以上符号，也可手动指定。");
             first = spans.get(0);
             last = spans.get(spans.size() - 1);
+            for (int i = 1; i < spans.size(); i++) {
+                Span span = spans.get(i);
+                int after = span.start + span.length;
+                while (after < text.length() && Base32.whitespace(text.charAt(after))) after++;
+                if (startsUri(text, after)) uriSeparators.add(span);
+            }
         } else {
             if (manualSeparator.isEmpty()) throw new IllegalArgumentException("请填写手动分隔符。");
             if (manualSeparator.indexOf('\r') >= 0 || manualSeparator.indexOf('\n') >= 0)
@@ -44,7 +49,33 @@ public final class AccountParser {
                 throw new IllegalArgumentException("未找到两处手动分隔符，请核对内容是否一致。");
             first = new Span(a, manualSeparator.length());
             last = new Span(b, manualSeparator.length());
+            int earliestEnd = a + 2 * manualSeparator.length();
+            for (int i = earliestEnd; i < scanEnd; i++) {
+                if (!startsUri(text, i)) continue;
+                for (int end = i; end >= earliestEnd; end--) {
+                    int start = end - manualSeparator.length();
+                    if (text.startsWith(manualSeparator, start)) {
+                        uriSeparators.add(new Span(start, manualSeparator.length()));
+                        break;
+                    }
+                    if (!Base32.whitespace(text.charAt(end - 1))) break;
+                }
+            }
         }
+        IllegalArgumentException uriError = null;
+        for (Span separator : uriSeparators) {
+            try { return parseFields(text, first, separator); }
+            catch (IllegalArgumentException e) { if (uriError == null) uriError = e; }
+        }
+        try { return parseFields(text, first, last); }
+        catch (IllegalArgumentException e) { throw uriError == null ? e : uriError; }
+    }
+
+    private static boolean startsUri(String text, int offset) {
+        return text.regionMatches(true, offset, "otpauth://", 0, 10);
+    }
+
+    private static AccountData parseFields(String text, Span first, Span last) {
         String account = trim(text.substring(0, first.start));
         String password = text.substring(first.start + first.length, last.start);
         String secret = trim(text.substring(last.start + last.length));

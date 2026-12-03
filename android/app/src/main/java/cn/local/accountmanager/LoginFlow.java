@@ -2,6 +2,7 @@ package cn.local.accountmanager;
 
 import android.content.ContentResolver;
 import android.net.Uri;
+import android.os.SystemClock;
 import cn.local.accountmanager.core.*;
 import cn.local.accountmanager.storage.HistoryRepository;
 import java.io.*;
@@ -45,7 +46,11 @@ final class LoginFlow implements AutoCloseable {
         if (!closed) expiry.postDelayed(this,1000);
     }};
     LoginFlow(HistoryRepository history,HistoryEntry entry,OAuthLogin.Provider provider,boolean autofill){this.history=history;recordId=entry.id;original=entry.originalText();login=new OAuthLogin(provider,entry.account);this.autofill=autofill;expiry.postDelayed(checkExpiry,1000);}
-    HistoryEntry current(){HistoryEntry e=history.failed()?null:history.find(recordId);return !closed&&System.currentTimeMillis()<login.deadline&&e!=null&&e.originalText().equals(original)?e:null;}
+    HistoryEntry current(){
+        if(closed||System.currentTimeMillis()>=login.deadline||history.failed())return null;
+        HistoryEntry entry=history.find(recordId);
+        return entry!=null&&entry.originalText().equals(original)?entry:null;
+    }
     synchronized void expireIfInvalid(){
         if (!closed && (current()==null || (credential!=null && System.currentTimeMillis()>=credential.expires))) end(EXPIRED_NOTICE);
     }
@@ -103,9 +108,9 @@ final class LoginFlow implements AutoCloseable {
         new Thread(()->{
             while(!closed&&current()!=null){
                 try(Socket socket=server.accept()){
-                    socket.setSoTimeout(2000);InputStream input=socket.getInputStream();ByteArrayOutputStream bytes=new ByteArrayOutputStream();int value;
-                    while(bytes.size()<16384&&(value=input.read())!=-1){bytes.write(value);if(bytes.size()>=4&&bytes.toString(StandardCharsets.US_ASCII.name()).endsWith("\r\n\r\n"))break;}
-                    String[] request=bytes.toString(StandardCharsets.US_ASCII.name()).split("\r\n",2)[0].split(" ");String callback=request.length==3&&request[0].equals("GET")&&request[1].startsWith("/")&&!request[1].startsWith("//")?"http://localhost:"+login.port()+request[1]:"";
+                    socket.setSoTimeout(2000);
+                    String address=callbackAddress(new BufferedInputStream(socket.getInputStream()),login.port());
+                    String callback=address==null?"":address;
                     boolean valid=login.isDenial(callback);try{login.validateCallback(callback);valid=true;}catch(IllegalArgumentException e){/* A verified denial is delivered to the UI too. */}
                     byte[] body=(valid?"<!doctype html><meta charset=utf-8><title>账号验证管家</title>已收到回调，请回到账号验证管家查看结果。":"Invalid or expired callback.").getBytes(StandardCharsets.UTF_8);
                     String header="HTTP/1.1 "+(valid?"200 OK":"400 Bad Request")+"\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'\r\nConnection: close\r\nContent-Length: "+body.length+"\r\n\r\n";
@@ -114,6 +119,31 @@ final class LoginFlow implements AutoCloseable {
             }
             stopServer();
         },"login-callback").start();
+    }
+    static String callbackAddress(InputStream input,int port)throws IOException {
+        long deadline=SystemClock.elapsedRealtime()+2000;
+        ByteArrayOutputStream line=new ByteArrayOutputStream();
+        int tail=0;
+        boolean firstLine=true;
+        for(int count=0;count<16384&&SystemClock.elapsedRealtime()<deadline;count++){
+            int value=input.read();
+            if(value<0)return null;
+            tail=(tail<<8)|value;
+            if(firstLine){
+                if((tail&0xffff)==0x0d0a)firstLine=false;
+                else line.write(value);
+            }
+            if(tail==0x0d0a0d0a){
+                String requestLine=line.toString(StandardCharsets.US_ASCII.name());
+                String[] request=requestLine.substring(0,requestLine.length()-1).split(" ");
+                if(request.length==3&&request[0].equals("GET")&&request[1].startsWith("/")&&!request[1].startsWith("//")
+                        &&(request[2].equals("HTTP/1.1")||request[2].equals("HTTP/1.0"))){
+                    return "http://localhost:"+port+request[1];
+                }
+                return null;
+            }
+        }
+        return null;
     }
     synchronized void complete(String address){
         if(current()==null||credential!=null)return;

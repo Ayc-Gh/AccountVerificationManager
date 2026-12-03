@@ -105,11 +105,22 @@ namespace AccountSplit2FA
 
         public string ToUri()
         {
-            string label = (Issuer.Length > 0 ? Issuer + ":" : "") + Account;
+            // The outer record already carries its account. Keep characters that would
+            // be mistaken for a label divider or rejected by other authenticators out of the inner URI.
+            string labelAccount = InputKind == InputKind.Record && HasLabelSeparatorOrControl(Account) ? "" : Account;
+            // The query still includes the issuer when it cannot fit before the label's single divider.
+            string labelIssuer = Issuer.IndexOf(':') >= 0 ? "" : Issuer;
+            string label = (labelIssuer.Length > 0 || labelAccount.IndexOf(':') >= 0 ? labelIssuer + ":" : "") + labelAccount;
             return "otpauth://" + (OtpKind == OtpKind.Hotp ? "hotp/" : "totp/") + EscapeComponent(label) +
                 "?secret=" + EscapeComponent(Secret) + (Issuer.Length > 0 ? "&issuer=" + EscapeComponent(Issuer) : "") +
                 "&algorithm=" + Algorithm + "&digits=" + Digits.ToString(CultureInfo.InvariantCulture) +
                 (OtpKind == OtpKind.Hotp ? "&counter=" + Counter.ToString(CultureInfo.InvariantCulture) : "&period=" + Period.ToString(CultureInfo.InvariantCulture));
+        }
+
+        private static bool HasLabelSeparatorOrControl(string value)
+        {
+            foreach (char c in value) if (c == ':' || Char.IsControl(c)) return true;
+            return false;
         }
 
         private static string EscapeComponent(string value)
@@ -190,7 +201,7 @@ namespace AccountSplit2FA
         }
 
         // Callers bound the complete field at the input boundary (paste text or UTF-8 AVMX field).
-        internal static AccountData ParseUriComponents(string text)
+        internal static AccountData ParseUriComponents(string text, string recordAccount = null)
         {
             const string prefix = "otpauth://";
             if (!text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || text.IndexOfAny(new char[] { '\r', '\n', '#' }) >= 0)
@@ -224,7 +235,10 @@ namespace AccountSplit2FA
             ulong counter = 0;
             if (type == "hotp" && (!parameters.ContainsKey("counter") || !UInt64.TryParse(parameters["counter"], NumberStyles.None, CultureInfo.InvariantCulture, out counter)))
                 throw new FormatException("HOTP URI 必须提供有效的非负 counter 计数器。");
-            string issuer = parameters.ContainsKey("issuer") ? parameters["issuer"].Trim() : issuerFromLabel;
+            // Earlier AVMX exporters wrote the outer account directly into the URI label.
+            // Without an issuer parameter, a colon in that account never meant an issuer.
+            string issuer = parameters.ContainsKey("issuer") ? parameters["issuer"].Trim() :
+                label == recordAccount ? "" : issuerFromLabel;
             secret = Base32.Normalize(secret);
             // Clear the decoded key if unsupported settings prevent construction.
             byte[] key = Base32.Decode(secret);
@@ -289,16 +303,21 @@ namespace AccountSplit2FA
             if (text.IndexOfAny(new char[] { '\r', '\n' }) >= 0)
                 throw new FormatException("每次请粘贴一条账号记录，不要包含多行内容。");
 
-            // A URI in the last field contains punctuation such as ://; it is not a record delimiter.
-            int uriIndex = text.IndexOf("otpauth://", StringComparison.OrdinalIgnoreCase);
-            string separatorText = uriIndex > 0 ? text.Substring(0, uriIndex) : text;
             SeparatorSpan first, last;
+            List<SeparatorSpan> uriSeparators = new List<SeparatorSpan>();
             if (manualSeparator == null)
             {
-                List<SeparatorSpan> matches = FindAutomaticSeparators(separatorText, uriIndex <= 0);
+                List<SeparatorSpan> matches = FindAutomaticSeparators(text);
                 if (matches.Count < 2)
                     throw new FormatException("未找到两处分隔符：自动模式需连续 3 个及以上符号，也可切换到手动模式指定。");
                 first = matches[0]; last = matches[matches.Count - 1];
+                // URI punctuation belongs to the last field only when the URI starts that field.
+                // The same string inside an otherwise ordinary password is preserved literally.
+                for (int i = 1; i < matches.Count; i++)
+                {
+                    SeparatorSpan candidate = matches[i];
+                    if (StartsUriField(text, candidate.Index + candidate.Length)) uriSeparators.Add(candidate);
+                }
             }
             else
             {
@@ -307,13 +326,27 @@ namespace AccountSplit2FA
                 if (manualSeparator.IndexOfAny(new char[] { '\r', '\n' }) >= 0)
                     throw new FormatException("手动分隔符不能包含换行。");
                 int firstIndex = text.IndexOf(manualSeparator, StringComparison.Ordinal);
-                int scanEnd = uriIndex > 0 ? separatorText.Length : SeparatorScanEnd(text);
+                int scanEnd = SeparatorScanEnd(text);
                 int lastIndex = scanEnd == 0 ? -1 : text.LastIndexOf(manualSeparator, scanEnd - 1, scanEnd, StringComparison.Ordinal);
                 if (firstIndex < 0 || lastIndex < firstIndex + manualSeparator.Length)
                     throw new FormatException("未找到两处手动分隔符，请检查填写的内容与原始记录是否一致。");
                 first = new SeparatorSpan(firstIndex, manualSeparator.Length);
                 last = new SeparatorSpan(lastIndex, manualSeparator.Length);
+                FindManualUriSeparators(text, manualSeparator, firstIndex + manualSeparator.Length, uriSeparators);
             }
+
+            FormatException uriError = null;
+            foreach (SeparatorSpan candidate in uriSeparators)
+            {
+                try { return ParseRecord(text, first, candidate); }
+                catch (FormatException error) { if (uriError == null) uriError = error; }
+            }
+            try { return ParseRecord(text, first, last); }
+            catch (FormatException) { if (uriError != null) throw uriError; throw; }
+        }
+
+        private static AccountData ParseRecord(string text, SeparatorSpan first, SeparatorSpan last)
+        {
             string account = text.Substring(0, first.Index).Trim();
             // First and last runs delimit the fields; runs inside the password stay intact.
             int passwordStart = first.Index + first.Length;
@@ -327,11 +360,39 @@ namespace AccountSplit2FA
                     otp.OtpKind, otp.Issuer, otp.Algorithm, otp.Digits, otp.Period, otp.Counter, otp.UsesUri);
         }
 
-        private static List<SeparatorSpan> FindAutomaticSeparators(string text, bool trimPadding)
+        private const string UriPrefix = "otpauth://";
+
+        private static bool StartsUriField(string text, int offset)
+        {
+            while (offset < text.Length && Char.IsWhiteSpace(text[offset])) offset++;
+            return String.Compare(text, offset, UriPrefix, 0, UriPrefix.Length, StringComparison.OrdinalIgnoreCase) == 0;
+        }
+
+        private static void FindManualUriSeparators(string text, string separator, int firstEnd, List<SeparatorSpan> matches)
+        {
+            // Check only delimiters immediately before the URI marker. Iterate across
+            // whitespace so exact delimiters ending in whitespace can still match.
+            for (int uri = text.IndexOf(UriPrefix, firstEnd, StringComparison.OrdinalIgnoreCase);
+                uri >= 0; uri = text.IndexOf(UriPrefix, uri + UriPrefix.Length, StringComparison.OrdinalIgnoreCase))
+            {
+                for (int end = uri; end - separator.Length >= firstEnd; end--)
+                {
+                    int index = end - separator.Length;
+                    if (String.CompareOrdinal(text, index, separator, 0, separator.Length) == 0)
+                    {
+                        matches.Add(new SeparatorSpan(index, separator.Length));
+                        break;
+                    }
+                    if (!Char.IsWhiteSpace(text[end - 1])) break;
+                }
+            }
+        }
+
+        private static List<SeparatorSpan> FindAutomaticSeparators(string text)
         {
             List<SeparatorSpan> matches = new List<SeparatorSpan>();
             // Standard Base32 padding belongs to the secret, not the last delimiter.
-            int scanEnd = trimPadding ? SeparatorScanEnd(text) : text.Length;
+            int scanEnd = SeparatorScanEnd(text);
             for (int i = 0; i < scanEnd; )
             {
                 int length = SymbolLength(text, i);

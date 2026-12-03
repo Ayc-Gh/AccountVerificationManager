@@ -29,6 +29,29 @@ public class HistoryTransferTest {
         }
         assertThrows(IOException.class, () -> HistoryTransfer.decrypt(new byte[HistoryTransfer.MAX_BYTES + 1], "test-password"));
     }
+    @Test public void recordAccountIsIndependentOfTheUriLabel() throws Exception {
+        String secret = "JBSWY3DPEHPK3PXP", account = "customer:division:123";
+        long recognized = 123456789L;
+        for (String issuer : new String[]{"", "Actual issuer"}) {
+            OtpParameters parameters = issuer.isEmpty() ? OtpParameters.DEFAULT : new OtpParameters("SHA256", 8, 60);
+            try (AccountData data = new AccountData(account, "Synthetic", secret, "----", "----", AccountData.Kind.RECORD, issuer, parameters);
+                 AccountData reparsed = SmartParser.parse(data.originalText(), null)) {
+                List<HistoryEntry> input = Collections.singletonList(HistoryEntry.fromData(UUID.randomUUID().toString(), data, true, recognized));
+                HistoryEntry output = HistoryTransfer.decrypt(HistoryTransfer.encrypt(input, "Synthetic file password"), "Synthetic file password").get(0);
+                assertEquals(account, output.account); assertEquals(issuer, output.issuer); assertEquals(parameters, output.otp);
+                assertEquals(account, reparsed.account); assertEquals(issuer, reparsed.issuer); assertEquals(parameters, reparsed.otp);
+            }
+        }
+        String legacyUri = "otpauth://totp/customer%3Adivision%3A123?secret=" + secret;
+        assertThrows(IllegalArgumentException.class, () -> AuthenticatorUri.parse(legacyUri));
+        try (AccountData legacy = AuthenticatorUri.parseRecordBackup(legacyUri, account)) { assertEquals("", legacy.issuer); }
+        String legacyWithIssuer = "otpauth://totp/Actual%20issuer%3Acustomer%3Adivision%3A123?secret=" + secret + "&issuer=Actual%20issuer&algorithm=SHA256&digits=8&period=60";
+        try (AccountData legacy = AuthenticatorUri.parseRecordBackup(legacyWithIssuer, account)) {
+            assertEquals("Actual issuer", legacy.issuer);
+            assertEquals(new OtpParameters("SHA256", 8, 60), legacy.otp);
+        }
+        assertThrows(IllegalArgumentException.class, () -> AuthenticatorUri.parseRecordBackup(legacyUri, "customer:someone-else"));
+    }
     @Test public void importIsAtomicOnOverflowAndKeepsExistingMetadata() {
         List<HistoryEntry> old = new ArrayList<>();
         for (int i = 0; i < 10; i++) try (AccountData data = SmartParser.parse("otpauth://totp/test" + i + "?secret=JBSWY3DPEHPK3PXP", null)) { old = HistoryModel.record(old, data, true, 10 + i); }

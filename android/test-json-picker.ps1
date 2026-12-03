@@ -3,6 +3,7 @@ param(
     [string]$Serial,
     [string]$AdbPath = 'adb.exe',
     [string]$AvdName,
+    [ValidateRange(1, 65535)][int]$AdbPort = $(if ($env:ANDROID_ADB_SERVER_PORT) { $env:ANDROID_ADB_SERVER_PORT } else { 5037 }),
     [switch]$FunctionsOnly
 )
 
@@ -17,7 +18,7 @@ function Invoke-AvmAdb {
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
     $info.StandardOutputEncoding = [Text.Encoding]::UTF8
-    foreach ($arg in (@('-H', '127.0.0.1', '-P', '5037', '-s', $Device.Serial) + $Arguments)) {
+    foreach ($arg in (@('-H', '127.0.0.1', '-P', $Device.Port, '-s', $Device.Serial) + $Arguments)) {
         $info.ArgumentList.Add($arg)
     }
     $process = [Diagnostics.Process]::Start($info)
@@ -33,9 +34,9 @@ function Invoke-AvmAdb {
 }
 
 function Initialize-AvmPickerDevice {
-    param([string]$Serial, [string]$AdbPath = 'adb.exe', [string]$AvdName)
+    param([string]$Serial, [string]$AdbPath = 'adb.exe', [string]$AvdName, [int]$AdbPort)
     if ($Serial -notmatch '^emulator-[0-9]+$') { throw 'Pass the explicit serial of the local QA emulator.' }
-    $device = [pscustomobject]@{ Serial = $Serial; Adb = (Get-Command $AdbPath -CommandType Application -ErrorAction Stop).Source; PickerPackage = '' }
+    $device = [pscustomobject]@{ Serial = $Serial; Adb = (Get-Command $AdbPath -CommandType Application -ErrorAction Stop).Source; Port = $AdbPort; PickerPackage = '' }
     if ((Invoke-AvmAdb $device @('get-state')) -ne 'device' -or
         ((Invoke-AvmAdb $device @('shell', 'getprop', 'ro.kernel.qemu')) -ne '1' -and (Invoke-AvmAdb $device @('shell', 'getprop', 'ro.boot.qemu')) -ne '1')) {
         throw 'The selected device is not a running local Android emulator.'
@@ -202,6 +203,7 @@ function Confirm-AvmExportFile {
     }
     if (-not $json) { throw "The system picker did not produce a complete $Format JSON document in Downloads." }
     $creds = $json
+    $emailKey = 'email'
     $organizationKey = 'organization_uuid'
     if ($Format -eq 'sub2api') {
         if ($json.type -cne 'sub2api-data' -or $json.version -ne 1 -or $json.accounts.Count -ne 1 -or
@@ -209,9 +211,13 @@ function Confirm-AvmExportFile {
             throw 'Unexpected sub2api document structure.'
         }
         $creds = $json.accounts[0].credentials
+        $emailKey = 'email_address'
         $organizationKey = 'org_uuid'
+        if ($creds.expires_at -isnot [long] -or $creds.expires_at -le [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) {
+            throw 'Expected a future Unix timestamp in the Anthropic credentials.'
+        }
     } elseif ($json.type -cne 'claude') { throw 'Unexpected CPA document structure.' }
-    if ($creds.email -cne 'alice@example.com' -or $creds.account_uuid -cne 'rotation-account' -or
+    if ($creds[$emailKey] -cne 'alice@example.com' -or $creds.account_uuid -cne 'rotation-account' -or
         $creds.access_token -cne 'rotation-access' -or $creds.refresh_token -cne 'rotation-refresh' -or
         $creds[$organizationKey] -cne 'rotation-org') { throw "Unexpected synthetic credential fields in $Format." }
 }
@@ -240,7 +246,7 @@ function Wait-AvmExportNotice {
 if ($FunctionsOnly) { return }
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$target = Initialize-AvmPickerDevice -Serial $Serial -AdbPath $AdbPath -AvdName $AvdName
+$target = Initialize-AvmPickerDevice -Serial $Serial -AdbPath $AdbPath -AvdName $AvdName -AdbPort $AdbPort
 $rotationSettings = Get-AvmRotationSettings $target
 $files = [Collections.Generic.List[string]]::new()
 try {

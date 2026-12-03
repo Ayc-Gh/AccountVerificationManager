@@ -70,7 +70,8 @@ public final class HistoryTransfer {
                 AccountData.Kind kind = AccountData.Kind.valueOf(text(in)); String account = text(in), password = text(in), uri = text(in), name = text(in), first = text(in), last = text(in);
                 long recognized = in.readLong(), expires = in.readLong(); boolean automatic = in.readBoolean(), pinned = in.readBoolean();
                 if (recognized < 0 || expires < 0) throw new IOException("文件时间无效。");
-                try (AccountData otp = AuthenticatorUri.parse(uri); AccountData data = new AccountData(account, password, otp.secret, first, last, kind, otp.issuer, otp.otp)) {
+                try (AccountData otp = kind == AccountData.Kind.RECORD ? AuthenticatorUri.parseRecordBackup(uri, account) : AuthenticatorUri.parse(uri);
+                     AccountData data = new AccountData(account, password, otp.secret, first, last, kind, otp.issuer, otp.otp)) {
                     entries.add(HistoryEntry.fromData(UUID.randomUUID().toString(), data, automatic, recognized).withName(name).withManagement(expires, pinned));
                 }
             }

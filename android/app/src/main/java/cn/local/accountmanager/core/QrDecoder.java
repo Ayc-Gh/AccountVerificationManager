@@ -24,7 +24,7 @@ public final class QrDecoder {
                         if (result.getText() != null) found.add(result.getText());
                 } catch (NotFoundException ignored) { }
             }
-            if (found.isEmpty()) source = source.rotateCounterClockwise();
+            if (found.isEmpty() && rotation < 3) source = source.rotateCounterClockwise();
         }
         if (found.isEmpty()) throw new IllegalArgumentException("未发现二维码，请选择清晰图片，或先裁剪二维码区域。");
         List<String> supported = new ArrayList<>();

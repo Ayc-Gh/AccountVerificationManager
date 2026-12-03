@@ -5,6 +5,7 @@ import android.os.Looper;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 import cn.local.accountmanager.core.*;
 
 /** One serial worker for the app; no disk or Keystore operations on the UI thread. */
@@ -44,12 +45,21 @@ public final class HistoryRepository {
         HistoryEntry snapshot = HistoryEntry.fromData("", data, automatic, 0);
         execute(() -> { try (AccountData copy = snapshot.open()) { return store.record(copy, automatic, expires); } }, callback);
     }
-    public void recordWithRetention(AccountData data, boolean automatic, RetentionPeriod period, Callback callback) {
+    public void recordWithRetention(AccountData data, boolean automatic, RetentionPeriod period, Consumer<String> callback) {
         HistoryEntry snapshot = HistoryEntry.fromData("", data, automatic, 0);
-        execute(() -> { try (AccountData copy = snapshot.open()) { return store.recordWithRetention(copy, automatic, period); } }, callback);
+        executeResult(() -> { try (AccountData copy = snapshot.open()) { return store.recordWithRetention(copy, automatic, period); } }, result -> {
+            String id = null;
+            if (result != null) try (AccountData copy = snapshot.open()) {
+                for (HistoryEntry entry : result) if (HistoryModel.matches(entry, copy)) { id = entry.id; break; }
+            }
+            callback.accept(id);
+        });
     }
     private interface Operation { List<HistoryEntry> run() throws Exception; }
     private void execute(Operation operation, Callback callback) {
+        executeResult(operation, callback == null ? null : result -> callback.complete(result != null));
+    }
+    private void executeResult(Operation operation, Consumer<List<HistoryEntry>> callback) {
         worker.execute(() -> {
             List<HistoryEntry> next = null;
             try { next = Collections.unmodifiableList(operation.run()); }
@@ -60,7 +70,7 @@ public final class HistoryRepository {
                 if (result != null) entries = result;
                 scheduleExpiry();
                 for (Listener listener : new ArrayList<>(listeners)) listener.changed();
-                if (callback != null) callback.complete(result != null);
+                if (callback != null) callback.accept(result);
             });
         });
     }

@@ -32,6 +32,9 @@ for (const [provider, host] of [['openai', 'auth.openai.com'], ['claude', 'claud
     account.value = 'other@example.com'; password.value = 'user edit'; run();
     check(account.value === 'other@example.com' && password.value === 'user edit', `${provider} existing account/password untouched`);
     otp.value = ''; context.document.body.innerText = 'We sent an email code'; run(); check(otp.value === '', `${provider} email challenge never receives TOTP`);
+    otp.type = 'password'; otp.autocomplete = 'section-login one-time-code'; otp.name = otp.id = 'verification';
+    run(); check(otp.value === '', `${provider} masked email code never receives password`);
+    otp.type = 'text'; otp.autocomplete = 'one-time-code';
     context.document.body.innerText = 'Authenticator app code';
     for (const origin of [{ protocol: 'http:' }, { hostname: host + '.evil.invalid' }, { port: '8443' }, { hostname: 'accounts.google.com' }]) {
         const before = { ...context.location }; Object.assign(context.location, origin); account.value = ''; password.value = ''; otp.value = '';

@@ -3,11 +3,12 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^emulator-[0-9]+$')][string]$Serial,
     [string]$AdbPath = 'adb',
-    [string]$AvdName
+    [string]$AvdName,
+    [ValidateRange(1, 65535)][int]$AdbPort = $(if ($env:ANDROID_ADB_SERVER_PORT) { $env:ANDROID_ADB_SERVER_PORT } else { 5037 })
 )
 
 $ErrorActionPreference = 'Stop'
-$deviceArgs = @{ Serial = $Serial; AdbPath = $AdbPath }
+$deviceArgs = @{ Serial = $Serial; AdbPath = $AdbPath; AdbPort = $AdbPort }
 if ($AvdName) { $deviceArgs.AvdName = $AvdName }
 . (Join-Path $PSScriptRoot 'test-json-picker.ps1') -FunctionsOnly @deviceArgs
 $device = Initialize-AvmPickerDevice @deviceArgs

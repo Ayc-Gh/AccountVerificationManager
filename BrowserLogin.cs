@@ -81,7 +81,10 @@ namespace AccountSplit2FA
                 HistoryEntry entry = current(); if (entry == null || entry.IsExpired(DateTime.UtcNow)) throw new FormatException("历史记录已到期、被删除或更换，登录已停止。");
                 Dictionary<string, object> result = await Command("Runtime.evaluate", new Dictionary<string, object> { {"expression", "location.href"}, {"returnByValue", true} });
                 string url = OAuthLogin.Str(OAuthLogin.Obj(OAuthLogin.Obj(result, "result"), "result"), "value");
-                if (url.StartsWith(login.Redirect + "?", StringComparison.Ordinal)) { login.ValidateCallback(url); callback(url); return; }
+                if (url.StartsWith(login.Redirect + "?", StringComparison.Ordinal)) {
+                    if (!login.IsDenial(url)) login.ValidateCallback(url);
+                    callback(url); return;
+                }
                 Uri uri; if (Uri.TryCreate(url, UriKind.Absolute, out uri) && OAuthLogin.AllowsFill(login.Provider, uri)) {
                     string code = ""; if (entry.OtpKind == OtpKind.Totp) using (AccountData data = entry.Open()) code = data.Code((long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds);
                     await Command("Runtime.evaluate", new Dictionary<string, object> { {"expression", FillScript(login.Provider, entry.Account, entry.Password, code)}, {"returnByValue", true} });
@@ -99,12 +102,12 @@ namespace AccountSplit2FA
                 const text=(document.body?.innerText||'').toLowerCase();
                 const totp=/authenticator|authentication app|身份验证器|身份验证应用|验证器/.test(text)&&!/email.{0,30}code|code.{0,30}email|邮箱验证码|邮件验证码/.test(text);
                 const inputs=[...document.querySelectorAll('input')].filter(e=>!e.disabled&&!e.readOnly&&e.getClientRects().length);
-                const otpInputs=inputs.filter(e=>e.autocomplete==='one-time-code'||/totp|otp|code/.test(e.name+' '+e.id)||e.maxLength===1);
+                const otpInputs=inputs.filter(e=>/\bone-time-code\b/i.test(e.autocomplete)||/totp|otp|code/i.test(e.name+' '+e.id)||e.maxLength===1);
                 const split=totp&&otpInputs.length===values[2].length&&otpInputs.every(e=>e.maxLength===1);
                 for(const e of inputs){
                     const a=(e.autocomplete||'').toLowerCase(),n=(e.name+' '+e.id).toLowerCase();let v='';
-                    const isOtp=totp&&otpInputs.includes(e);
-                    if(isOtp)v=split?values[2][otpInputs.indexOf(e)]:e.maxLength===1?'':values[2];
+                    const isOtp=otpInputs.includes(e);
+                    if(isOtp)v=totp?(split?values[2][otpInputs.indexOf(e)]:e.maxLength===1?'':values[2]):'';
                     else if(e.type==='password'&&!/new-password/.test(a))v=values[1];
                     else if(e.type==='email'||a==='username'||a==='email'||/^(email|username|identifier)$/.test(e.name))v=values[0];
                     if(!v||e.value&&(!isOtp||e.dataset.avmOtpValue!==e.value))continue;

@@ -29,6 +29,24 @@ public class SmartParserTest {
         }
     }
 
+    @Test public void uriTextInsidePasswordDoesNotOverrideTheLastField() {
+        for (String delimiter : new String[]{"----", " | "}) {
+            String manual = delimiter.equals("----") ? null : delimiter;
+            for (String password : new String[]{"keep-otpauth://literal", "keep" + delimiter + "otpauth://literal"}) {
+                String prefix = "demo@example.com" + delimiter + password + delimiter;
+                try (AccountData d = SmartParser.parse(prefix + SECRET, manual)) {
+                    assertEquals(password, d.password);
+                    assertEquals(SECRET, d.secret);
+                }
+                try (AccountData d = SmartParser.parse(prefix + "\u00a0" + URI + "&algorithm=SHA256&digits=8&period=60", manual)) {
+                    assertEquals(password, d.password);
+                    assertEquals("Example", d.issuer);
+                    assertEquals(new OtpParameters("SHA256", 8, 60), d.otp);
+                }
+            }
+        }
+    }
+
     @Test public void uriPercentEncodingPlusAndOptionalMetadata() {
         try (AccountData d = SmartParser.parse("OTPAUTH://TOTP/%E7%A4%BA%E4%BE%8B%3Aalice+test%40example.com?secret=" + SECRET + "&issuer=%E7%A4%BA%E4%BE%8B", null)) {
             assertEquals("示例", d.issuer); assertEquals("alice+test@example.com", d.account);

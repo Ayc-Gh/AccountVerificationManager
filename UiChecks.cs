@@ -393,6 +393,10 @@ internal static class UiChecks
             using (AccountData data = AccountParser.Parse("manual@example.com|***Keep|Symbols***|" + Secret, "|")) store.Record(data, false);
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+            DataObject clipboardPayload = SensitiveClipboard.CreatePayload("测试剪贴板");
+            Check(clipboardPayload.GetText(TextDataFormat.UnicodeText) == "测试剪贴板" &&
+                clipboardPayload.GetDataPresent(SensitiveClipboard.ExcludeFromMonitor, false),
+                "sensitive copy uses Unicode and excludes the payload from system clipboard history and synchronization");
             using (MainForm form = new MainForm(path))
             {
                 form.CreateControl(); Layout(form);

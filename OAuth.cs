@@ -96,7 +96,7 @@ namespace AccountSplit2FA
             if (Provider == LoginProvider.Claude) { Dictionary<string, object> a = Obj(p, "account"), o = Obj(p, "organization"); email = Str(a, "email_address"); account = Str(a, "uuid"); org = Str(o, "uuid"); }
             if (email.Length == 0 || account.Length == 0 || (Provider == LoginProvider.OpenAI && id.Length == 0)) throw new FormatException("授权结果缺少账号身份信息，未生成文件。");
             if (ExpectedEmail.Length > 0 && !String.Equals(ExpectedEmail.Trim(), email.Trim(), StringComparison.OrdinalIgnoreCase)) throw new FormatException("登录账号与选择的历史账号不同，未保留此次凭据。请退出网页中的其他账号后重试。");
-            return new LoginCredential(Provider, email, access, refresh, id, account, user, plan, org, now.ToUniversalTime(), now.ToUniversalTime().AddSeconds(seconds), ClientId);
+            return new LoginCredential(Provider, email, access, refresh, id, account, user, plan, org, now.ToUniversalTime(), now.ToUniversalTime().AddSeconds(seconds), ClientId, Str(p, "token_type"), Str(p, "scope"));
         }
         public LoginCredential Exchange(string callback) {
             Dictionary<string, object> p = TakeExchange(callback);
@@ -125,21 +125,37 @@ namespace AccountSplit2FA
         public readonly LoginProvider Provider;
         public readonly string Email, Access, Refresh, IdToken, AccountId, UserId, Plan, Organization, ClientId;
         public readonly DateTime Created, Expires;
-        public LoginCredential(LoginProvider provider, string email, string access, string refresh, string id, string account, string user, string plan, string organization, DateTime created, DateTime expires, string clientId) { Provider = provider; Email = email; Access = access; Refresh = refresh; IdToken = id; AccountId = account; UserId = user; Plan = plan; Organization = organization; Created = created; Expires = expires; ClientId = clientId; }
+        private readonly string tokenType, scope;
+        public LoginCredential(LoginProvider provider, string email, string access, string refresh, string id, string account, string user, string plan, string organization, DateTime created, DateTime expires, string clientId, string tokenType = "", string scope = "") { Provider = provider; Email = email; Access = access; Refresh = refresh; IdToken = id; AccountId = account; UserId = user; Plan = plan; Organization = organization; Created = created; Expires = expires; ClientId = clientId; this.tokenType = tokenType; this.scope = scope; }
         private static string Stamp(DateTime d) { return d.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture); }
         public string Export(bool sub2api) {
             if (DateTime.UtcNow >= Expires) throw new FormatException("登录令牌已到期，请重新登录后导出。");
-            Dictionary<string, object> p = new Dictionary<string, object> { {"access_token", Access}, {"refresh_token", Refresh}, {"id_token", IdToken}, {"email", Email} };
+            Dictionary<string, object> p = new Dictionary<string, object> { {"access_token", Access}, {"refresh_token", Refresh} };
             if (!sub2api) {
+                p["id_token"] = IdToken; p["email"] = Email;
                 p["type"] = Provider == LoginProvider.OpenAI ? "codex" : "claude"; p["last_refresh"] = Stamp(Created); p["expired"] = Stamp(Expires);
                 if (Provider == LoginProvider.OpenAI) { p["account_id"] = AccountId; if (Plan.Length > 0) p["plan_type"] = Plan; }
                 else { p["account_uuid"] = AccountId; if (Organization.Length > 0) p["organization_uuid"] = Organization; }
                 return OAuthLogin.Json().Serialize(p);
             }
-            p["client_id"] = ClientId; p["expires_at"] = Stamp(Expires);
-            if (Provider == LoginProvider.OpenAI) { p["chatgpt_account_id"] = AccountId; if (UserId.Length > 0) p["chatgpt_user_id"] = UserId; if (Plan.Length > 0) p["plan_type"] = Plan; }
-            else { p["account_uuid"] = AccountId; if (Organization.Length > 0) p["org_uuid"] = Organization; }
-            Dictionary<string, object> account = new Dictionary<string, object> { {"name", Email}, {"platform", Provider == LoginProvider.OpenAI ? "openai" : "anthropic"}, {"type", "oauth"}, {"credentials", p}, {"extra", new Dictionary<string, object> { {"email", Email} }}, {"concurrency", 1}, {"priority", 1}, {"rate_multiplier", 1}, {"auto_pause_on_expired", true} };
+            Dictionary<string, object> extra = new Dictionary<string, object>();
+            if (Provider == LoginProvider.OpenAI) {
+                p["id_token"] = IdToken; p["email"] = Email;
+                p["client_id"] = ClientId; p["expires_at"] = Stamp(Expires); p["chatgpt_account_id"] = AccountId;
+                if (UserId.Length > 0) p["chatgpt_user_id"] = UserId;
+                if (Plan.Length > 0) p["plan_type"] = Plan;
+                extra["email"] = Email;
+            } else {
+                // Match the credentials and metadata produced by the Anthropic account form.
+                p["expires_at"] = (long)(Expires.ToUniversalTime() - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+                p["expires_in"] = (long)(Expires - Created).TotalSeconds;
+                p["token_type"] = tokenType;
+                if (scope.Length > 0) p["scope"] = scope;
+                p["account_uuid"] = extra["account_uuid"] = AccountId;
+                p["email_address"] = extra["email_address"] = Email;
+                if (Organization.Length > 0) p["org_uuid"] = extra["org_uuid"] = Organization;
+            }
+            Dictionary<string, object> account = new Dictionary<string, object> { {"name", Email}, {"platform", Provider == LoginProvider.OpenAI ? "openai" : "anthropic"}, {"type", "oauth"}, {"credentials", p}, {"extra", extra}, {"concurrency", 1}, {"priority", 1}, {"rate_multiplier", 1}, {"auto_pause_on_expired", true} };
             return OAuthLogin.Json().Serialize(new Dictionary<string, object> { {"type", "sub2api-data"}, {"version", 1}, {"exported_at", Stamp(DateTime.UtcNow)}, {"proxies", new object[0]}, {"accounts", new object[] {account}} });
         }
     }

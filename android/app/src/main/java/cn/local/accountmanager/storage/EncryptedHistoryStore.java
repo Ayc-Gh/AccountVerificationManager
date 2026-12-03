@@ -33,7 +33,8 @@ public final class EncryptedHistoryStore {
             }
             encrypted = out.toByteArray();
         } catch (FileNotFoundException e) {
-            if (file.getBaseFile().exists()) throw e;
+            File base = file.getBaseFile();
+            if (base.exists() || new File(base.getPath() + ".bak").exists()) throw e;
             return new ArrayList<>();
         }
         SecretKey key = key(false);
@@ -93,10 +94,26 @@ public final class EncryptedHistoryStore {
         finally { Arrays.fill(plain, (byte) 0); }
         FileOutputStream stream = null;
         try {
-            stream = file.startWrite(); stream.write(encrypted); file.finishWrite(stream);
+            stream = file.startWrite();
+            stream.write(encrypted);
+            stream.getFD().sync();
+            file.finishWrite(stream);
         } catch (IOException | RuntimeException e) {
             if (stream != null) file.failWrite(stream);
             throw e;
+        }
+        // Android's AtomicFile logs commit failures without returning them to the caller.
+        // Verify the exact ciphertext before reporting a successful update to the UI.
+        try (DataInputStream committed = new DataInputStream(file.openRead())) {
+            byte[] buffer = new byte[4096];
+            for (int offset = 0; offset < encrypted.length; offset += buffer.length) {
+                int size = Math.min(buffer.length, encrypted.length - offset);
+                committed.readFully(buffer, 0, size);
+                for (int i = 0; i < size; i++) {
+                    if (buffer[i] != encrypted[offset + i]) throw new IOException("历史写入未提交。");
+                }
+            }
+            if (committed.read() != -1) throw new IOException("历史写入未提交。");
         }
     }
 

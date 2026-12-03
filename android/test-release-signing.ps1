@@ -69,6 +69,8 @@ try {
     Set-Content -LiteralPath (Join-Path $outputDir 'app-release.apk') -Value 'candidate'
     Set-Content -LiteralPath (Join-Path $fixture '使用说明.txt') -Value 'fixture'
     Set-Content -LiteralPath $publishedApk -Value 'previous'
+    $localProperties = Join-Path $fixture 'local.properties'
+    Set-Content -LiteralPath $localProperties -Value @('# Retained local property', 'sdk.dir=old-sdk', 'cmake.dir=custom-cmake')
     foreach ($report in @('no signers', ('V2 Signer: certificate SHA-256 digest: ' + ('0' * 64)))) {
         Set-Content -LiteralPath (Join-Path $fakeTools 'report.txt') -Encoding ascii -Value $report
         try { & (Join-Path $fixture 'build.ps1') -SdkPath $fakeSdk; throw 'Publication accepted an invalid signer report.' }
@@ -78,6 +80,11 @@ try {
     Set-Content -LiteralPath (Join-Path $fakeTools 'report.txt') -Encoding ascii -Value "V2 Signer: certificate SHA-256 digest: $testFingerprint"
     & (Join-Path $fixture 'build.ps1') -SdkPath $fakeSdk | Out-Null
     if ((Get-Content -LiteralPath $publishedApk) -ne 'candidate') { throw 'The validated fixture was not copied.' }
+    $properties = @(Get-Content -LiteralPath $localProperties)
+    if ($properties.Count -ne 3 -or $properties[0] -cne '# Retained local property' -or
+        $properties[1] -cnotmatch '^sdk\.dir=.*fixture-sdk$' -or $properties[2] -cne 'cmake.dir=custom-cmake') {
+        throw 'Changing the SDK path discarded unrelated local properties.'
+    }
     Write-Output 'Android signing checks passed (build inputs, APK/Bundle and QA/lint tasks, delivery signer and previous output).'
 } finally {
     $resolved = (Get-Item -LiteralPath $fixture).FullName

@@ -11,7 +11,7 @@ import java.security.MessageDigest;
 public final class OAuthLoginTest {
     public static String tokens(OAuthLogin.Provider provider){
         String id="header."+Base64.getUrlEncoder().withoutPadding().encodeToString(encode(object("email","alice@example.com","https://api.openai.com/auth",object("chatgpt_account_id","acct-demo","chatgpt_user_id","user-demo","chatgpt_plan_type","plus"))).getBytes(StandardCharsets.UTF_8))+".synthetic";
-        return encode(provider==OAuthLogin.Provider.OPENAI?object("access_token","synthetic-access","refresh_token","synthetic-refresh","id_token",id,"expires_in",3600):object("access_token","synthetic-claude-access","refresh_token","synthetic-claude-refresh","expires_in",3600,"account",object("email_address","alice@example.com","uuid","account-demo"),"organization",object("uuid","org-demo")));
+        return encode(provider==OAuthLogin.Provider.OPENAI?object("access_token","synthetic-access","refresh_token","synthetic-refresh","id_token",id,"expires_in",3600):object("access_token","synthetic-claude-access","refresh_token","synthetic-claude-refresh","expires_in",3600,"token_type","Bearer","scope","user:profile user:inference","account",object("email_address","alice@example.com","uuid","account-demo"),"organization",object("uuid","org-demo")));
     }
     private void reject(Runnable action){assertThrows(IllegalArgumentException.class,action::run);}
     @Test public void pkceRandomnessAndHash()throws Exception{
@@ -32,6 +32,18 @@ public final class OAuthLoginTest {
     @Test public void incompleteAndInvalidTokens(){OAuthLogin f=new OAuthLogin(OAuthLogin.Provider.OPENAI,"");for(String json:new String[]{"{}","[]","null","{","\"string\""})reject(()->f.parseTokens(json,System.currentTimeMillis()));Map<String,Object> t=map(decode(tokens(f.provider)));t.put("id_token","header.e30.signature");reject(()->f.parseTokens(encode(t),System.currentTimeMillis()));}
     @Test public void cpaMatchesProviderTokenStorage(){for(var p:OAuthLogin.Provider.values()){OAuthLogin f=new OAuthLogin(p,"");var c=f.parseTokens(tokens(p),System.currentTimeMillis());Map<String,Object> out=map(decode(c.export(false)));assertEquals(p==OAuthLogin.Provider.OPENAI?"codex":"claude",out.get("type"));assertEquals(c.access,out.get("access_token"));assertEquals(c.refresh,out.get("refresh_token"));assertEquals(c.accountId,out.get(p==OAuthLogin.Provider.OPENAI?"account_id":"account_uuid"));assertNotNull(out.get("expired"));}}
     @Test public void sub2apiNativeDataBundle(){for(var p:OAuthLogin.Provider.values()){OAuthLogin f=new OAuthLogin(p,"");var c=f.parseTokens(tokens(p),System.currentTimeMillis());Map<String,Object> out=map(decode(c.export(true)));assertEquals("sub2api-data",out.get("type"));assertEquals(1L,out.get("version"));assertEquals(Collections.emptyList(),out.get("proxies"));List<?> list=(List<?>)out.get("accounts");assertEquals(1,list.size());Map<String,Object> a=map(list.get(0));assertEquals(p==OAuthLogin.Provider.OPENAI?"openai":"anthropic",a.get("platform"));assertEquals("oauth",a.get("type"));assertEquals(1L,a.get("concurrency"));assertEquals(c.access,map(a.get("credentials")).get("access_token"));if(p==OAuthLogin.Provider.CLAUDE)assertEquals("org-demo",map(a.get("credentials")).get("org_uuid"));}}
+    @Test public void sub2apiClaudeRetainsProviderMetadataAndNativeExpiry(){
+        OAuthLogin flow=new OAuthLogin(OAuthLogin.Provider.CLAUDE,"alice@example.com");
+        var credential=flow.parseTokens(tokens(flow.provider),System.currentTimeMillis());
+        Map<String,Object> account=map(((List<?>)map(decode(credential.export(true))).get("accounts")).get(0));
+        Map<String,Object> credentials=map(account.get("credentials")),extra=map(account.get("extra"));
+        assertEquals(credential.expires/1000,credentials.get("expires_at"));
+        assertEquals(3600L,credentials.get("expires_in"));
+        assertEquals("Bearer",credentials.get("token_type"));
+        assertEquals("user:profile user:inference",credentials.get("scope"));
+        assertEquals("alice@example.com",credentials.get("email_address"));
+        assertEquals(object("email_address","alice@example.com","account_uuid","account-demo","org_uuid","org-demo"),extra);
+    }
     @Test public void exportsExcludeHistoryAndLoginSecrets(){for(var p:OAuthLogin.Provider.values()){OAuthLogin f=new OAuthLogin(p,"");var c=f.parseTokens(tokens(p),System.currentTimeMillis());String output=c.export(false)+c.export(true);assertFalse(output.contains("password"));assertFalse(output.contains("otpauth"));assertFalse(output.contains("code_verifier"));assertFalse(output.contains(f.state));assertFalse(output.contains(f.verifier));}}
     @Test public void expiredCredentialsNeverExport(){for(var p:OAuthLogin.Provider.values()){OAuthLogin f=new OAuthLogin(p,"");var c=f.parseTokens(tokens(p),System.currentTimeMillis()-86400000);reject(()->c.export(false));reject(()->c.export(true));}}
     @Test public void exactHttpsOriginsOnly(){for(var p:OAuthLogin.Provider.values()){String host=p==OAuthLogin.Provider.OPENAI?"auth.openai.com":"claude.ai";assertTrue(OAuthLogin.allowsFill(p,URI.create("https://"+host+"/login")));for(String u:new String[]{"http://"+host,"https://"+host+".evil.invalid","https://user@"+host,"https://"+host+":8443","https://accounts.google.com","file:///login"})assertFalse(OAuthLogin.allowsFill(p,URI.create(u)));}}

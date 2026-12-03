@@ -47,7 +47,8 @@ public final class QrDecoderTest {
     }
     @Test public void blankAndNonAuthenticatorCodesReject() throws Exception {
         int[] blank = new int[360 * 360]; Arrays.fill(blank, 0xffffffff);
-        assertThrows(IllegalArgumentException.class, () -> QrDecoder.decode(blank, 360, 360));
+        IllegalArgumentException missing = assertThrows(IllegalArgumentException.class, () -> QrDecoder.decode(blank, 360, 360));
+        assertTrue(missing.getMessage().contains("未发现二维码"));
         for (String text : new String[]{"https://example.com", "otpauth-migration://offline?data=AA", "otpauth://hotp/test?secret=" + SECRET + "&counter=1"}) {
             int[] data = pixels(text);
             assertThrows(IllegalArgumentException.class, () -> QrDecoder.decode(data, 360, 360));

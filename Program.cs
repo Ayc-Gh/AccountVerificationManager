@@ -29,6 +29,20 @@ namespace AccountSplit2FA
             Surface = Color.FromArgb(248, 250, 253), Navy = Color.FromArgb(25, 40, 68);
         public static Font Font(float size, FontStyle style) { return new Font("Microsoft YaHei UI", size, style); }
     }
+    internal static class SensitiveClipboard
+    {
+        internal const string ExcludeFromMonitor = "ExcludeClipboardContentFromMonitorProcessing";
+
+        internal static DataObject CreatePayload(string value)
+        {
+            DataObject payload = new DataObject();
+            payload.SetText(value, TextDataFormat.UnicodeText);
+            payload.SetData(ExcludeFromMonitor, false, new MemoryStream(new byte[] { 1 }, false));
+            return payload;
+        }
+
+        internal static void Write(string value) { Clipboard.SetDataObject(CreatePayload(value), true); }
+    }
     public class MainForm : Form
     {
         private TextBox input, account, password, secret, manualSeparator;
@@ -67,12 +81,12 @@ namespace AccountSplit2FA
         private readonly Dictionary<int, Font> codeFonts = new Dictionary<int, Font>();
 
         public MainForm() : this(null) { }
-        public MainForm(string historyFile) : this(historyFile, value => Clipboard.SetText(value, TextDataFormat.UnicodeText)) { }
+        public MainForm(string historyFile) : this(historyFile, SensitiveClipboard.Write) { }
         internal MainForm(string historyFile, Action<string> writeClipboard)
         {
             this.writeClipboard = writeClipboard;
             history = new HistoryStore(historyFile);
-            Text = "账号验证管家 v1.10.1";
+            Text = "账号验证管家 v1.10.2";
             ClientSize = new Size(860, 660);
             MinimumSize = new Size(780, 660);
             StartPosition = FormStartPosition.CenterScreen; BackColor = Theme.Background;
@@ -590,12 +604,26 @@ namespace AccountSplit2FA
                 using (TransferPasswordDialog prompt = new TransferPasswordDialog(true)) { if (prompt.ShowDialog(this) != DialogResult.OK) return; password = prompt.Password; }
                 string path;
                 using (SaveFileDialog picker = new SaveFileDialog { Title = "保存加密历史文件", Filter = "加密历史文件|*.avmx", FileName = "账号验证管家-" + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".avmx", DefaultExt = "avmx" }) { if (picker.ShowDialog(this) != DialogResult.OK) return; path = picker.FileName; }
-                // Re-read the chosen IDs after modal interaction; deleted or expired records cannot be exported.
-                for (int i = 0; i < selected.Count; i++) { selected[i] = history.Find(selected[i].Id); if (selected[i] == null) throw new FormatException("所选记录已到期或被删除，请重新选择。"); }
+                // Re-read all selected IDs from the same snapshot after modal interaction.
+                history.Load();
+                List<HistoryEntry> current = new List<HistoryEntry>(history.Entries);
+                for (int i = 0; i < selected.Count; i++)
+                {
+                    Guid id = selected[i].Id;
+                    selected[i] = current.Find(entry => entry.Id == id);
+                    if (selected[i] == null) throw new FormatException("所选记录已到期或被删除，请重新选择。");
+                }
                 transferBusy = true; SetStatus("正在加密导出…", false);
                 Task.Factory.StartNew(delegate {
                     byte[] encrypted = HistoryTransfer.Encrypt(selected, password); string temporary = path + ".tmp." + Guid.NewGuid().ToString("N");
-                    try { File.WriteAllBytes(temporary, encrypted); if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path); }
+                    try {
+                        using (FileStream file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        {
+                            file.Write(encrypted, 0, encrypted.Length);
+                            file.Flush(true);
+                        }
+                        if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path);
+                    }
                     finally { if (File.Exists(temporary)) File.Delete(temporary); }
                 }).ContinueWith(task => { transferBusy = false; if (IsDisposed) return; if (task.IsFaulted) TransferError(task.Exception.GetBaseException()); else SetStatus("已导出 " + selected.Count + " 条记录到密码加密文件。", false); }, TaskScheduler.FromCurrentSynchronizationContext());
             } catch (Exception error) { if (!HistoryFailure(error) && !(error is InvalidOperationException)) throw; TransferError(error); }

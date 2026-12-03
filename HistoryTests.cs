@@ -73,6 +73,18 @@ internal static class HistoryTests
         byte[] before = File.ReadAllBytes(target.FilePath); failed = false;
         try { target.Import(another.Entries); } catch (InvalidOperationException) { failed = true; }
         Check(failed && Convert.ToBase64String(before) == Convert.ToBase64String(File.ReadAllBytes(target.FilePath)), "overflow import is atomic and preserves existing history");
+
+        const string colonAccount = "customer:region:7";
+        HistoryStore colonSource = new HistoryStore(Path.Combine(folder, "colon-export.bin"));
+        Record(colonSource, colonAccount, "fixture-password");
+        List<HistoryEntry> colonRoundTrip = HistoryTransfer.Decrypt(HistoryTransfer.Encrypt(colonSource.Entries, "test-password"), "test-password");
+        Check(colonRoundTrip[0].Account == colonAccount && colonRoundTrip[0].Issuer == "" &&
+            colonSource.Import(colonRoundTrip) == 0, "an outer account with colons survives transfer without acquiring an issuer or creating a duplicate");
+        string legacyLabel = "otpauth://totp/customer%3Aregion%3A7?secret=" + Secret;
+        using (AccountData legacyOtp = SmartParser.ParseUriComponents(legacyLabel, colonAccount))
+            Check(legacyOtp.Issuer == "" && legacyOtp.Secret == Secret, "older outer-account labels in AVMX do not invent issuers");
+        using (AccountData legacyOtp = SmartParser.ParseUriComponents(legacyLabel + "&issuer=Example", colonAccount))
+            Check(legacyOtp.Issuer == "Example", "explicit issuer in legacy AVMX overrides its outer-account label");
     }
     private static void LongFieldTransferChecks(string folder)
     {
