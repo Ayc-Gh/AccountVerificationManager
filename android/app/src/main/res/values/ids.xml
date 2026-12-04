@@ -31,6 +31,10 @@
     <item name="add_account_password" type="id" />
     <item name="add_account_retention" type="id" />
     <item name="add_account_feedback" type="id" />
+    <item name="login_local_account" type="id" />
+    <item name="login_copy_account" type="id" />
+    <item name="login_copy_password" type="id" />
+    <item name="login_copy_otp" type="id" />
     <item name="history_list" type="id" />
     <item name="clear_history" type="id" />
     <item name="history_name_input" type="id" />

@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -16,12 +17,15 @@ namespace AccountSplit2FA
     internal sealed class LoginDialog : Form
     {
         private enum SignInMode { Autofill, Manual }
+        private enum RecordField { Account, Password, Code }
         private readonly Func<HistoryEntry> current;
         private readonly Action<string> openOfficialPage;
+        private readonly Action<string> writeRecordClipboard;
         private readonly ComboBox mode;
-        private readonly Label feedback;
+        private readonly Label feedback, recordAccount, recordCopyNotice;
         private readonly TextBox callback;
         private readonly ActionButton start, finish, cpa, sub, signOut, refreshWorkspace, copyWorkspace, viewMembers, viewInvoices;
+        private readonly ActionButton copyRecordAccount, copyRecordPassword, copyRecordCode;
         private readonly CheckBox rememberLogin;
         private readonly Label workspaceName, workspaceStatus, membersDetails, billingDetails, codexDetails, workspaceNotice;
         private readonly Panel viewport;
@@ -61,18 +65,32 @@ namespace AccountSplit2FA
         public LoginDialog(Func<HistoryEntry> current, LoginSessionStore sessions) : this(current, new CodexUsageClient(), null, sessions) { }
 
         internal LoginDialog(Func<HistoryEntry> current, CodexUsageClient usageClient, Func<string, bool> confirmReset = null,
-            LoginSessionStore sessions = null, Action<string> openOfficialPage = null) {
-            this.current = delegate { try { return current(); } catch (Exception e) { if (!MainForm.HistoryFailure(e) && !(e is InvalidOperationException)) throw; return null; } };
+            LoginSessionStore sessions = null, Action<string> openOfficialPage = null, Action<string> writeRecordClipboard = null) {
+            this.current = delegate {
+                try {
+                    HistoryEntry entry = current();
+                    return entry != null && !entry.IsExpired(DateTime.UtcNow) ? entry : null;
+                } catch (Exception error) { if (!MainForm.HistoryFailure(error) && !(error is InvalidOperationException)) throw; return null; }
+            };
             this.openOfficialPage = openOfficialPage ?? (address => Process.Start(new ProcessStartInfo(address) { UseShellExecute = true }));
+            this.writeRecordClipboard = writeRecordClipboard ?? SensitiveClipboard.Write;
             this.usageClient = usageClient;
             this.sessions = sessions;
             this.confirmReset = confirmReset ?? (message => MessageBox.Show(this, message, "使用重置卡", MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes);
-            Text = "账号信息与登录"; ClientSize = new Size(606, 532); Font = Theme.Font(10, FontStyle.Regular); BackColor = Theme.Background;
+            Text = "账号信息与登录"; ClientSize = new Size(606, 600); Font = Theme.Font(10, FontStyle.Regular); BackColor = Theme.Background;
             AutoScaleDimensions = new SizeF(96, 96); AutoScaleMode = AutoScaleMode.Dpi;
             StartPosition = FormStartPosition.CenterParent; FormBorderStyle = FormBorderStyle.FixedDialog; MinimizeBox = MaximizeBox = false;
             viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Theme.Background }; Controls.Add(viewport);
-            tabs = new TabControl { Bounds = new Rectangle(14, 12, 578, 444), DrawMode = TabDrawMode.OwnerDrawFixed,
+            Card recordCard = AddCard(viewport, 14, 12, 578, 56, Theme.Sage);
+            recordAccount = AddLabel(recordCard, "", new Rectangle(14, 21, 244, 26), Theme.Ink);
+            recordAccount.Font = Theme.Font(10, FontStyle.Bold);
+            recordCopyNotice = AddLabel(recordCard, "", new Rectangle(14, 5, 244, 17), Theme.Muted);
+            recordCopyNotice.Font = Theme.Font(8.5F, FontStyle.Regular);
+            copyRecordAccount = AddRecordCopyButton(recordCard, "复制账号", new Rectangle(266, 12, 87, 32), RecordField.Account);
+            copyRecordPassword = AddRecordCopyButton(recordCard, "复制密码", new Rectangle(361, 12, 87, 32), RecordField.Password);
+            copyRecordCode = AddRecordCopyButton(recordCard, "复制验证码", new Rectangle(456, 12, 108, 32), RecordField.Code);
+            tabs = new TabControl { Bounds = new Rectangle(14, 80, 578, 444), DrawMode = TabDrawMode.OwnerDrawFixed,
                 SizeMode = TabSizeMode.Fixed, ItemSize = new Size(108, 32) };
             tabs.DrawItem += DrawTab;
             TabPage loginTab = new TabPage("登录") { BackColor = Theme.Background, UseVisualStyleBackColor = false };
@@ -95,6 +113,7 @@ namespace AccountSplit2FA
             finish = new ActionButton { Text = "完成登录", Kind = ButtonKind.Secondary, Bounds = new Rectangle(406, 246, 118, 36), Enabled = false }; finish.Click += async delegate { await Complete(callback.Text); }; signInCard.Controls.AddRange(new Control[] { callback, finish });
             feedback = AddLabel(signInCard, "授权结果必须与所选记录一致。导出的 JSON 含登录令牌，请妥善保管。", new Rectangle(18, 298, 506, 50), Theme.Muted);
             HistoryEntry selectedEntry = this.current();
+            UpdateRecordControls(selectedEntry);
             bool preferOfficialWeb = selectedEntry != null && (OAuthLogin.IsPhoneAccount(selectedEntry.Account) || selectedEntry.Password.Length == 0);
             mode.SelectedIndex = (int)(preferOfficialWeb ? SignInMode.Manual : SignInMode.Autofill);
 
@@ -172,21 +191,72 @@ namespace AccountSplit2FA
             codexDetails = AddLabel(controlsCard, "", new Rectangle(18, 35, 490, 36), Theme.Muted);
             codexDetails.Font = subscription.Font;
 
-            cpa = new ActionButton { Text = "生成 CPA 文件", Kind = ButtonKind.Secondary, Bounds = new Rectangle(14, 473, 184, 38), Enabled = false }; cpa.Click += delegate { Export(false); };
-            sub = new ActionButton { Text = "生成 sub2api 文件", Kind = ButtonKind.Secondary, Bounds = new Rectangle(208, 473, 208, 38), Enabled = false }; sub.Click += delegate { Export(true); };
-            signOut = new ActionButton { Text = "退出本机登录", Kind = ButtonKind.Danger, Bounds = new Rectangle(428, 473, 164, 38), Enabled = false };
+            cpa = new ActionButton { Text = "生成 CPA 文件", Kind = ButtonKind.Secondary, Bounds = new Rectangle(14, 541, 184, 38), Enabled = false }; cpa.Click += delegate { Export(false); };
+            sub = new ActionButton { Text = "生成 sub2api 文件", Kind = ButtonKind.Secondary, Bounds = new Rectangle(208, 541, 208, 38), Enabled = false }; sub.Click += delegate { Export(true); };
+            signOut = new ActionButton { Text = "退出本机登录", Kind = ButtonKind.Danger, Bounds = new Rectangle(428, 541, 164, 38), Enabled = false };
             signOut.Click += async delegate { await SignOut(); };
             viewport.Controls.AddRange(new Control[] { cpa, sub, signOut });
             expiry = new Timer { Interval = 1000 };
             expiry.Tick += async delegate {
+                HistoryEntry entry = this.current();
+                UpdateRecordControls(entry);
                 if (sessionRequest != null) return;
                 if (savedLogin != null && (credential == null || credential.Expires <= DateTime.UtcNow.AddMinutes(1))) {
                     if (DateTime.UtcNow >= nextRestore && usageRequest == null) await RestoreSavedLogin();
-                } else if ((credential != null && !CredentialIsCurrent()) || (credential == null && login != null && !LoginIsCurrent())) ClearExpiredLogin();
+                } else if ((credential != null && !CredentialIsCurrent(entry)) || (credential == null && login != null && !LoginIsCurrent(entry))) ClearExpiredLogin();
                 else if (credential != null) UpdateUsageControls();
             };
             expiry.Start(); ResetUsageNotice();
             if (sessions != null) Shown += async delegate { await RestoreSavedLogin(); };
+        }
+        private ActionButton AddRecordCopyButton(Control parent, string caption, Rectangle bounds, RecordField field)
+        {
+            ActionButton button = new ActionButton { Text = caption, AccessibleName = caption, Kind = ButtonKind.Secondary, Bounds = bounds,
+                Font = Theme.Font(9, FontStyle.Regular) };
+            button.Click += delegate { CopySelectedRecord(field); };
+            parent.Controls.Add(button);
+            return button;
+        }
+        private void UpdateRecordControls(HistoryEntry entry)
+        {
+            string identity = entry == null ? "所选记录不可用" : entry.Account.Length > 0 ? entry.Account : "未保存账号";
+            if (recordAccount.Text != identity) {
+                recordAccount.Text = identity;
+                SetRecordCopyNotice(entry == null ? "请返回账号管理重新打开。" : "所选账号", entry == null);
+            }
+            copyRecordAccount.Enabled = entry != null && entry.Account.Length > 0;
+            copyRecordPassword.Enabled = entry != null && entry.Password.Length > 0;
+            copyRecordCode.Enabled = entry != null && entry.HasOtp;
+        }
+        private void SetRecordCopyNotice(string text, bool error = false)
+        {
+            recordCopyNotice.Text = text;
+            recordCopyNotice.ForeColor = error ? Theme.Danger : Theme.Muted;
+        }
+        private void CopySelectedRecord(RecordField field)
+        {
+            HistoryEntry entry = current();
+            UpdateRecordControls(entry);
+            if (entry == null) return;
+            try {
+                string value, notice;
+                switch (field) {
+                    case RecordField.Account:
+                        value = entry.Account; notice = "已复制账号";
+                        break;
+                    case RecordField.Password:
+                        value = entry.Password; notice = "已复制密码";
+                        break;
+                    case RecordField.Code:
+                        value = entry.HasOtp ? entry.CurrentCode(Totp.UnixNow()) : ""; notice = "已复制验证码";
+                        break;
+                    default: return;
+                }
+                if (value.Length == 0) return;
+                writeRecordClipboard(value);
+                SetRecordCopyNotice(notice);
+            } catch (ExternalException) { SetRecordCopyNotice("剪贴板暂时不可用，请重试。", true); }
+            catch (Exception error) { if (!MainForm.HistoryFailure(error)) throw; SetRecordCopyNotice("无法读取记录内容，请重试。", true); }
         }
         private static Card AddCard(Control parent, int left, int top, int width, int height, Color color)
         {
@@ -248,13 +318,13 @@ namespace AccountSplit2FA
             rememberLogin.Enabled = true;
             callback.Clear(); ResetUsageNotice();
         }
-        private bool LoginIsCurrent() { return login != null && DateTime.UtcNow < login.Deadline && current() != null; }
-        private bool CredentialIsCurrent()
+        private bool LoginIsCurrent() { return LoginIsCurrent(current()); }
+        private bool LoginIsCurrent(HistoryEntry entry) { return login != null && DateTime.UtcNow < login.Deadline && entry != null; }
+        private bool CredentialIsCurrent() { return credential != null && CredentialIsCurrent(current()); }
+        private bool CredentialIsCurrent(HistoryEntry record)
         {
-            if (credential == null || credential.Expires <= DateTime.UtcNow) return false;
-            if (savedLogin == null) return LoginIsCurrent();
-            HistoryEntry record = current();
-            if (record == null) return false;
+            if (credential == null || credential.Expires <= DateTime.UtcNow || record == null) return false;
+            if (savedLogin == null) return LoginIsCurrent(record);
             try { return sessions.IsCurrent(record, savedLogin); }
             catch (Exception error) { if (!MainForm.HistoryFailure(error)) throw; return false; }
         }

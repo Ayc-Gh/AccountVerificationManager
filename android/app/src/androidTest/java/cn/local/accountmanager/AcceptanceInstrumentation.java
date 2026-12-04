@@ -58,6 +58,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
     private boolean managedAuthorization;
     private boolean addAccount;
     private boolean loginMethods;
+    private boolean loginClipboard;
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments); preview = arguments != null && "true".equals(arguments.getString("preview"));
         exportRotation = arguments == null ? null : arguments.getString("exportRotation");
@@ -66,6 +67,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
         managedAuthorization = arguments != null && "true".equals(arguments.getString("managedAuthorization"));
         addAccount = arguments != null && "true".equals(arguments.getString("addAccount"));
         loginMethods = arguments != null && "true".equals(arguments.getString("loginMethods"));
+        loginClipboard = arguments != null && "true".equals(arguments.getString("loginClipboard"));
         start();
     }
     @Override public void onStart() {
@@ -74,7 +76,8 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             check(getTargetContext().getPackageName().endsWith(".qa"), "isolated QA application");
             if (getTargetContext().getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())
                 throw new IllegalStateException("Unlock the connected phone before interactive QA checks.");
-            if (exportRotation == null && loginRecovery == null && !legacyAutofill && !managedAuthorization && !addAccount && !loginMethods) storageChecks();
+            if (exportRotation == null && loginRecovery == null && !legacyAutofill && !managedAuthorization && !addAccount
+                    && !loginMethods && !loginClipboard) storageChecks();
             activity = (MainActivity) startActivitySync(new Intent(getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             main(() -> activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
             // startActivitySync guarantees creation, while Android grants clipboard reads only after window focus.
@@ -82,6 +85,13 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             repository = ((ManagerApplication) activity.getApplication()).history;
             waitFor(repository::loaded);
             clearRepository();
+            if(loginClipboard) {
+                loginClipboardChecks();
+                clearRepository();
+                result.putString("stream","PASS: "+passed+" login credential clipboard checks.\n");
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
             if(loginMethods) {
                 manualLoginMethodChecks();
                 clearRepository();
@@ -137,6 +147,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             loginRecoveryChecks("both");
             rotatingDocumentChecks("both");
             addAccountChecks();
+            loginClipboardChecks();
             clearRepository(); main(() -> { click(R.id.nav_parse); click(R.id.clear_input); });
             result.putString("stream", "PASS: " + passed + " on-device checks; Keystore, encrypted persistence, corruption recovery, UI parsing, copies, history, lifecycle.\n");
             finish(Activity.RESULT_OK, result);
@@ -602,7 +613,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             click(R.id.nav_parse);
             check(activity.findViewById(R.id.qr_photo).isEnabled() && activity.findViewById(R.id.qr_upload).isEnabled(), "both QR import actions available");
             check((activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0, "main window blocks screenshots and recordings");
-            check(BuildConfig.VERSION_NAME.equals("1.10.3-qa") && BuildConfig.VERSION_CODE == 11003, "Android synchronized version 1.10.3");
+            check(BuildConfig.VERSION_NAME.equals("1.10.4-qa") && BuildConfig.VERSION_CODE == 11004, "Android synchronized version 1.10.4");
         });
         String uploadText = "otpauth://totp/Upload:uploaded%40example.com?secret=" + SECRET + "&issuer=Upload&algorithm=SHA256&digits=8&period=60";
         File upload = qrFixture(uploadText);
@@ -1438,9 +1449,133 @@ public final class AcceptanceInstrumentation extends Instrumentation {
         }
     }
     private LoginActivity openLogin(HistoryEntry entry) {
-        return (LoginActivity) startActivitySync(new Intent(getTargetContext(), LoginActivity.class)
-                .putExtra("record_id", entry.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        return openLogin(entry,false);
     }
+    private LoginActivity openLogin(HistoryEntry entry,boolean accountInformation) {
+        return (LoginActivity) startActivitySync(new Intent(getTargetContext(), LoginActivity.class)
+                .putExtra("record_id",entry.id).putExtra(LoginActivity.SHOW_ACCOUNT_INFO,accountInformation)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+
+    private HistoryEntry savedLoginClipboardRecord(String email,String password,OtpParameters otp) throws Exception {
+        CountDownLatch done=new CountDownLatch(1);
+        AtomicBoolean saved=new AtomicBoolean();
+        main(()->{
+            try(AccountData data=new AccountData(email,password,SECRET,"----","----",AccountData.Kind.RECORD,"",otp)) {
+                repository.record(data,true,success->{saved.set(success);done.countDown();});
+            }
+        });
+        if(!done.await(10,TimeUnit.SECONDS)||!saved.get()) throw new AssertionError("could not save synthetic login clipboard record");
+        return repository.entries().stream().filter(entry->entry.account.equals(email)&&entry.password.equals(password))
+                .findFirst().orElseThrow();
+    }
+
+    private void loginClipboardChecks() throws Exception {
+        clearRepository();
+        String email="same-login-copy@example.com";
+        String password="  Synthetic|% exact 密码  ";
+        OtpParameters otp=new OtpParameters("SHA256",8,60);
+        HistoryEntry selected=savedLoginClipboardRecord(email,password,otp);
+        HistoryEntry other=savedLoginClipboardRecord(email,"Different fixture password",OtpParameters.DEFAULT);
+        check(!other.id.equals(selected.id)&&repository.entries().get(0).id.equals(other.id),
+                "login clipboard fixture uses the selected history ID even with a newer identical email");
+        LoginActivity prelogin=openLogin(selected);
+        try {
+            waitForOnMain(()->prelogin.hasWindowFocus()&&prelogin.findViewById(R.id.login_copy_otp).isEnabled());
+            main(()->{
+                View root=prelogin.getWindow().getDecorView();
+                check(LoginFlow.active==null&&hasText(root,email)&&!containsText(root,password)&&!containsText(root,SECRET),
+                        "prelogin shows the selected stored identity and keeps password and OTP key hidden");
+                prelogin.findViewById(R.id.login_copy_account).performClick();
+                check(email.equals(clipboard(prelogin)),"prelogin copies the bound record account");
+                prelogin.findViewById(R.id.login_copy_password).performClick();
+                check(password.equals(clipboard(prelogin)),"prelogin copies the exact password of the bound history ID");
+                ClipData copied=prelogin.getSystemService(ClipboardManager.class).getPrimaryClip();
+                check(copied!=null&&copied.getDescription().getExtras()!=null
+                        && copied.getDescription().getExtras().getBoolean("android.content.extra.IS_SENSITIVE"),
+                        "login copies mark Android clipboard items as sensitive");
+                prelogin.findViewById(R.id.login_copy_otp).performClick();
+                checkCode(clipboard(prelogin),otp,"prelogin copies the current eight-digit OTP from the selected history row");
+            });
+        } finally {
+            main(prelogin::finish);
+            waitFor(prelogin::isDestroyed);
+        }
+
+        LoginActivity accountInfo=openLogin(selected,true);
+        LoginFlow authorized=new LoginFlow(repository,selected,OAuthLogin.Provider.OPENAI,false);
+        authorized.credential=authorized.login.parseTokens(openAiTokens(email,"workspace-copy","fixture-access","fixture-refresh"),
+                System.currentTimeMillis());
+        authorized.dashboard=dashboardFixture();
+        authorized.notice="Synthetic signed-in status";
+        showLoginFlow(accountInfo,authorized);
+        try {
+            waitForOnMain(()->accountInfo.hasWindowFocus()&&hasText(accountInfo.getWindow().getDecorView(),"Business Premium"));
+            main(()->{
+                check(accountInfo.findViewById(R.id.login_copy_account).isEnabled()
+                        && accountInfo.findViewById(R.id.login_copy_password).isEnabled()
+                        && accountInfo.findViewById(R.id.login_copy_otp).isEnabled(),"signed-in workspace dashboard has the same local copy actions");
+                accountInfo.findViewById(R.id.login_copy_password).performClick();
+                check(password.equals(clipboard(accountInfo))
+                        && authorized.notice.contentEquals(this.<TextView>loginField(accountInfo,"status").getText()),
+                        "copying from account info preserves the current authorization status");
+            });
+            java.lang.reflect.Field failure=HistoryRepository.class.getDeclaredField("failed");
+            failure.setAccessible(true);
+            main(()->{
+                try {
+                    boolean previouslyFailed=failure.getBoolean(repository);
+                    PrivacyProtection.copySensitive(accountInfo,"synthetic unchanged clipboard");
+                    failure.setBoolean(repository,true);
+                    try {
+                        accountInfo.findViewById(R.id.login_copy_account).performClick();
+                        check("synthetic unchanged clipboard".equals(clipboard(accountInfo))
+                                && !accountInfo.findViewById(R.id.login_copy_account).isEnabled(),
+                                "an unhealthy repository immediately blocks stale local credential copies");
+                    } finally {
+                        failure.setBoolean(repository,previouslyFailed);
+                        accountInfo.updated();
+                    }
+                } catch(IllegalAccessException e) { throw new AssertionError(e); }
+            });
+            CountDownLatch expiration=new CountDownLatch(1);
+            main(()->repository.manage(selected.id,System.currentTimeMillis()+1500,null,success->expiration.countDown()));
+            if(!expiration.await(5,TimeUnit.SECONDS)) throw new AssertionError("synthetic login clipboard record could not be expired");
+            waitForOnMain(()->!accountInfo.findViewById(R.id.login_copy_otp).isEnabled()
+                    && accountInfo.getString(R.string.login_local_record_unavailable).contentEquals(
+                    ((TextView)accountInfo.findViewById(R.id.login_local_account)).getText()));
+            main(()->check(!accountInfo.findViewById(R.id.login_copy_account).isEnabled()
+                    && !accountInfo.findViewById(R.id.login_copy_password).isEnabled()
+                    && repository.find(other.id)!=null,"expired selected ID disables all copies without falling back to a matching email"));
+        } finally {
+            main(accountInfo::finish);
+            waitFor(accountInfo::isDestroyed);
+            authorized.close();
+        }
+
+        HistoryEntry bare=passwordlessLoginFixture("login-copy-no-password@example.com");
+        LoginActivity missing=openLogin(bare,true);
+        try {
+            waitForOnMain(()->missing.hasWindowFocus()&&missing.findViewById(R.id.login_copy_account).isEnabled());
+            main(()->{
+                missing.findViewById(R.id.login_copy_account).performClick();
+                check(bare.account.equals(clipboard(missing))&&!missing.findViewById(R.id.login_copy_password).isEnabled()
+                        && !missing.findViewById(R.id.login_copy_otp).isEnabled(),"a stored account without password or OTP can only copy its account");
+                missing.findViewById(R.id.login_copy_password).performClick();
+                missing.findViewById(R.id.login_copy_otp).performClick();
+                check(bare.account.equals(clipboard(missing)),"unavailable local fields do not overwrite the clipboard");
+            });
+            CountDownLatch deletion=new CountDownLatch(1);
+            main(()->repository.delete(bare.id,success->deletion.countDown()));
+            if(!deletion.await(5,TimeUnit.SECONDS)) throw new AssertionError("could not delete synthetic login clipboard record");
+            waitForOnMain(()->!missing.findViewById(R.id.login_copy_account).isEnabled());
+            main(()->check(!hasText(missing.getWindow().getDecorView(),bare.account),"deleted account is removed from the local copy card"));
+        } finally {
+            main(missing::finish);
+            waitFor(missing::isDestroyed);
+        }
+    }
+
     private void legacyAutofillCopyCheck(HistoryEntry entry) throws Exception {
         if (Build.VERSION.SDK_INT >= LoginAutofillService.MIN_AUTOFILL_API) throw new AssertionError("legacyAutofill requires an Android API 26–30 device");
         LoginActivity login = openLogin(entry);
@@ -2067,9 +2202,12 @@ public final class AcceptanceInstrumentation extends Instrumentation {
     }
     private void click(int id) { if (!activity.findViewById(id).performClick()) throw new AssertionError("click failed " + id); }
     private String clipboard() {
-        ClipData clip = activity.getSystemService(ClipboardManager.class).getPrimaryClip();
+        return clipboard(activity);
+    }
+    private String clipboard(Activity owner) {
+        ClipData clip = owner.getSystemService(ClipboardManager.class).getPrimaryClip();
         if (clip == null || clip.getItemCount() == 0 || clip.getItemAt(0).getText() == null) {
-            throw new AssertionError("Clipboard has no text; app window focused=" + activity.hasWindowFocus());
+            throw new AssertionError("Clipboard has no text; app window focused=" + owner.hasWindowFocus());
         }
         return clip.getItemAt(0).getText().toString();
     }

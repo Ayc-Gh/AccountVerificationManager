@@ -1,14 +1,16 @@
 # 账号验证管家 Android
 
-账号验证管家的 Android 原生应用。当前版本为 **1.10.3**，支持手动添加账号、OpenAI 官方网页授权、工作空间及 Codex 用量查询、CPA 与 sub2api JSON 导出。记录可命名、置顶、设置到期清理和多选加密备份。Android 工程可独立构建。[1.10.3 发布说明](../docs/v1.10.3发布说明.md)
+账号验证管家的 Android 原生应用。当前版本为 **1.10.4**，可在“账号信息与登录”复制所选记录的账号、密码和当前验证码。应用还支持手动添加账号、OpenAI 官方网页授权、工作空间及 Codex 用量查询、CPA 与 sub2api JSON 导出。Android 工程可独立构建。[1.10.4 发布说明](../docs/v1.10.4发布说明.md)
 
-**Android 1.10.2 可覆盖升级。1.10.1 或更早版本须先备份。** 1.10.3 沿用 1.10.2 的发布证书。使用更早版本时，请先导出密码加密的 `.avmx`，确认备份可读后卸载旧版，再安装 1.10.3 并导入。卸载会删除本机历史。包含手动添加账号的备份需要 1.10.3 或更高版本。[完整迁移步骤与证书指纹](../docs/v1.10.3发布说明.md#android-安装与升级)
+**Android 1.10.2 和 1.10.3 可覆盖升级。1.10.1 或更早版本须先备份。** 1.10.4 沿用同一发布证书。使用更早版本时，请先导出密码加密的 `.avmx`，确认备份可读后卸载旧版，再安装 1.10.4 并导入。卸载会删除本机历史。包含手动添加账号的备份需要 1.10.3 或更高版本。[完整迁移步骤与证书指纹](../docs/v1.10.4发布说明.md#android-安装与升级)
 
-[Android v1.10.3 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.3/AccountVerificationManager-android-v1.10.3.apk) · [Windows v1.10.3](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.3/AccountVerificationManager-v1.10.3-win-portable.zip) · [统一项目接手说明](../docs/项目接手.md)
+[Android v1.10.4 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.4/AccountVerificationManager-android-v1.10.4.apk) · [Windows v1.10.4](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.4/AccountVerificationManager-v1.10.4-win-portable.zip) · [统一项目接手说明](../docs/项目接手.md)
 
 支持 Android 8.0 及以上，解析与验证码离线运行，官方网页登录按需联网。一次性自动填充需要 Android 12 及以上。Android 8 至 11 默认使用官方网页手动登录。二维码解码使用内置 ZXing，拍照文件使用 AndroidX FileProvider。界面支持系统深色模式。
 
 ## 账号信息与用量
+
+在账号记录的管理菜单打开“账号信息与登录”。顶部显示所选账号，无需网页登录即可复制本机保存的账号、密码和验证码。点击时重新核对该记录并计算验证码，缺失字段或失效记录不会写入剪贴板。复制内容使用系统敏感标记。
 
 打开“账号管理”，点击“添加账号”保存账号，密码可留空。需要二次验证时，在官方登录页面填写从邮箱、短信或外部身份验证器获得的验证码。手动添加的账号可在 Windows 和 Android 1.10.3 或更高版本之间加密互导。
 
@@ -28,7 +30,7 @@
 
 点击“拍照识别二维码”调用系统相机，确认照片后识别；点击“上传二维码图片”从系统文件选择器选择图片。图像在本机解码，支持纯密钥与标准 TOTP URI，保留算法、位数和周期。同图多个有效二维码可选择一条。取消不会改动当前结果，失败会使旧复制按钮失效。已恢复防截图、录屏及最近任务预览保护，复制内容使用敏感标记隐藏系统预览。
 
-两端版本统一为 1.10.3，Android `versionCode` 为 `11003`。1.9.x 的期限管理与加密备份已包含。[历史管理与加密导入导出](../docs/v1.9.0历史管理与加密导入导出.md)
+两端版本统一为 1.10.4，Android `versionCode` 为 `11004`。1.9.x 的期限管理与加密备份已包含。[历史管理与加密导入导出](../docs/v1.9.0历史管理与加密导入导出.md)
 
 ## 历史命名
 
@@ -71,7 +73,7 @@ Windows PowerShell 7、JDK 21、Android SDK platform 37 和 build-tools 37.0.0�
 .\build.ps1 -Offline
 ```
 
-构建正式版前，请从私有备份恢复 `android/signing/release.jks` 和 `release.properties`。正式构建会核对 1.10.2 与 1.10.3 共用的发布证书，并在导出到 `release/` 前验证 APK 签名。签名材料应单独备份，源码包排除了整个签名目录。脚本同时执行单元测试和发布版 Lint，输出文件按版本号命名，例如 `release/账号验证管家-v1.10.3.apk`。[签名证书指纹](../docs/v1.10.3发布说明.md#android-安装与升级)
+构建正式版前，请从私有备份恢复 `android/signing/release.jks` 和 `release.properties`。正式构建会核对自 1.10.2 起共用的发布证书，并在导出到 `release/` 前验证 APK 签名。签名材料应单独备份，源码包排除了整个签名目录。脚本同时执行单元测试和发布版 Lint，输出文件按版本号命名，例如 `release/账号验证管家-v1.10.4.apk`。[签名证书指纹](../docs/v1.10.4发布说明.md#android-安装与升级)
 
 仅开发或测试时，可在配置好 JDK、SDK 后从 `android/` 运行 `.\build.ps1 -Qa`，或从仓库根目录运行 `.\verify.ps1 -Platform Android -Qa`。这会执行单元测试和 QA 版 Lint，生成独立 QA 包与设备测试 APK，使用调试签名。依赖已缓存时可加 `-Offline`。
 

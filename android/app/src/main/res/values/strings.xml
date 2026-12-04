@@ -22,6 +22,15 @@
     <string name="guide_login">解析和验证码离线运行。登录按需连接官方网页，可查看 ChatGPT / Codex 账号信息并生成 CPA 或 sub2api 文件。ChatGPT / Codex 的登录授权会绑定到这条历史记录并在本机加密保存，可在账号信息页退出登录。</string>
     <string name="login_one_time_autofill_unavailable">一次性自动填充需要 Android 12 或更高版本，请选择官方网页手动登录。</string>
     <string name="login_account_information">账号信息与登录</string>
+    <string name="login_local_credentials">所选账号</string>
+    <string name="login_local_record_loading">正在读取所选记录…</string>
+    <string name="login_local_record_unavailable">所选记录不可用。</string>
+    <string name="login_local_no_account">此记录未保存账号。</string>
+    <string name="login_local_copy_account">复制账号</string>
+    <string name="login_local_copy_password">复制密码</string>
+    <string name="login_local_copy_otp">复制验证码</string>
+    <string name="login_local_copied">已复制到剪贴板</string>
+    <string name="login_local_copy_failed">复制失败，请重试。</string>
     <string name="login_export_entry">登录并生成 CPA / sub2api</string>
     <string name="login_dashboard_title">账号信息</string>
     <string name="login_form_title">ChatGPT / Codex 登录</string>

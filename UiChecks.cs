@@ -72,6 +72,85 @@ internal static class UiChecks
             dialog.Close();
         }
     }
+    private static void CheckLoginRecordCopy(string checks, string folder)
+    {
+        const string email = "copy-fixture@example.com", exactPassword = "  a|b---c  ";
+        HistoryStore store = new HistoryStore(Path.Combine(folder, "login-record-copy.bin"));
+        HistoryEntry selected, other;
+        using (AccountData item = AccountParser.Parse(email + "|" + exactPassword + "|" + Secret, "|")) selected = store.Record(item, false);
+        using (AccountData item = AccountParser.Parse(email + "|OtherPassword|JBSWY3DPEHPK3PXP", "|")) other = store.Record(item, false);
+        store.SetPinned(other.Id, true);
+        List<string> copied = new List<string>();
+        int reads = 0;
+        using (LoginDialog dialog = new LoginDialog(delegate {
+            reads++;
+            HistoryEntry fresh = store.Find(selected.Id);
+            return selected.HasSameCredentials(fresh) ? fresh : null;
+        }, new CodexUsageClient(), writeRecordClipboard: copied.Add)) {
+            ShowOffscreen(dialog);
+            Field<Timer>(dialog, "expiry").Stop();
+            Label identity = Field<Label>(dialog, "recordAccount"), notice = Field<Label>(dialog, "recordCopyNotice");
+            TabControl tabs = Field<TabControl>(dialog, "tabs");
+            string loginFeedback = Field<Label>(dialog, "feedback").Text;
+            Check(identity.Text == email && notice.Text == "所选账号" && identity.Parent.Parent == tabs.Parent && !identity.Text.Contains(exactPassword) &&
+                !identity.Text.Contains(Secret), "selected account is shown in the shared card without a password, seed or authorized-session dependency");
+            string[] actions = { "copyRecordAccount", "copyRecordPassword", "copyRecordCode" };
+            for (int i = 0; i < tabs.TabPages.Count; i++) {
+                tabs.SelectedIndex = i; Layout(dialog);
+                foreach (string action in actions) {
+                    Control control = Field<Control>(dialog, action);
+                    Check(control.Visible && control.Enabled && Fits(control) && control.Parent == identity.Parent,
+                        "all copy actions are available before login from tab " + tabs.SelectedTab.Text);
+                }
+            }
+            tabs.SelectedIndex = 0;
+            Preview(dialog, checks, "windows-login-record-copy.png");
+            int priorReads = reads;
+            Click(dialog, "copyRecordAccount");
+            Check(reads == priorReads + 1 && copied[copied.Count - 1] == email && notice.Text == "已复制账号", "account copy re-reads the exact record at click");
+            Click(dialog, "copyRecordPassword");
+            Check(copied[copied.Count - 1] == exactPassword && notice.Text == "已复制密码" && store.Entries[0].Id == other.Id,
+                "password copy preserves separators and spaces and ignores the first record with the same email");
+            long before = Totp.UnixNow();
+            Click(dialog, "copyRecordCode");
+            string code = copied[copied.Count - 1];
+            Check((code == selected.CurrentCode(before) || code == selected.CurrentCode(Totp.UnixNow())) && notice.Text == "已复制验证码" &&
+                Field<Label>(dialog, "feedback").Text == loginFeedback, "TOTP is computed at click and copy feedback is separate from login feedback");
+            store.Delete(selected.Id);
+            int beforeDeleted = copied.Count;
+            Click(dialog, "copyRecordPassword");
+            Check(copied.Count == beforeDeleted && identity.Text == "所选记录不可用" && !Field<Control>(dialog, "copyRecordAccount").Enabled &&
+                !Field<Control>(dialog, "copyRecordPassword").Enabled && !Field<Control>(dialog, "copyRecordCode").Enabled,
+                "deletion before the next poll prevents clipboard writes and disables all actions rather than falling back to the other same-email record");
+            dialog.Close();
+        }
+        HistoryEntry hotp;
+        using (AccountData item = SmartParser.Parse("otpauth://hotp/hotp-copy%40example.com?secret=" + Secret + "&counter=7")) hotp = store.Record(item, true);
+        using (LoginDialog dialog = new LoginDialog(() => store.Find(hotp.Id), new CodexUsageClient(), writeRecordClipboard: copied.Add)) {
+            ShowOffscreen(dialog);
+            Check(!Field<Control>(dialog, "copyRecordPassword").Enabled, "HOTP record with no saved password disables that copy action");
+            Click(dialog, "copyRecordCode");
+            Check(copied[copied.Count - 1] == hotp.CurrentCode(0) && store.Find(hotp.Id).Counter == 7,
+                "HOTP copy uses the stored current code without advancing the counter");
+            dialog.Close();
+        }
+        HistoryEntry plain;
+        using (AccountData item = AccountData.CreateAccountOnly("no-code@example.com", "")) plain = store.Record(item, false);
+        bool expired = false;
+        using (LoginDialog dialog = new LoginDialog(() => expired ? plain.WithManagement(DateTime.UtcNow.AddMinutes(-1), false) : plain,
+            new CodexUsageClient(), writeRecordClipboard: copied.Add)) {
+            ShowOffscreen(dialog);
+            Field<Timer>(dialog, "expiry").Stop();
+            Check(!Field<Control>(dialog, "copyRecordPassword").Enabled && !Field<Control>(dialog, "copyRecordCode").Enabled,
+                "account-only record exposes only account copy");
+            int priorCopies = copied.Count;
+            expired = true;
+            Click(dialog, "copyRecordAccount");
+            Check(copied.Count == priorCopies && !Field<Control>(dialog, "copyRecordAccount").Enabled,
+                "copy rechecks expiration even when the incoming delegate still returns the expired snapshot");
+            dialog.Close();
+        }
+    }
     private static void CheckOfficialWebLogin(string checks, string folder)
     {
         HistoryStore store = new HistoryStore(Path.Combine(folder, "official-login-modes.bin"));
@@ -1063,6 +1142,7 @@ internal static class UiChecks
             CheckSharedHistory(folder);
             CheckContextMenuLifetime(path);
             CheckLoginDialog(checks, store);
+            CheckLoginRecordCopy(checks, folder);
             CheckOfficialWebLogin(checks, folder);
             CheckCodexUsageDialog(checks, store);
             CheckManagedWorkspaceDialog(checks, store);

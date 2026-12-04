@@ -92,7 +92,7 @@ namespace AccountSplit2FA
             this.writeClipboard = writeClipboard;
             history = new HistoryStore(historyFile);
             loginSessions = new LoginSessionStore(history.FilePath);
-            Text = "账号验证管家 v1.10.3";
+            Text = "账号验证管家 v1.10.4";
             ClientSize = new Size(860, 660);
             MinimumSize = new Size(780, 660);
             StartPosition = FormStartPosition.CenterScreen; BackColor = Theme.Background;

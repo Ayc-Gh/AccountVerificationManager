@@ -1,17 +1,19 @@
 # 账号验证管家
 
-离线拆分账号、密码和 2FA 密钥，显示实时验证码，支持复制和加密保存。Windows 和 Android 的当前版本为 **1.10.3**，新增手动添加账号及 ChatGPT / Codex 账号、工作空间和用量详情。[1.10.3 发布说明](docs/v1.10.3发布说明.md)
+离线拆分账号、密码和 2FA 密钥，显示实时验证码，支持复制和加密保存。Windows 和 Android 的当前版本为 **1.10.4**。在“账号信息与登录”可直接复制所选记录的账号、密码或验证码。[1.10.4 发布说明](docs/v1.10.4发布说明.md)
 
 Windows 源码在仓库根目录，Android 源码在 `android/`。可通过 `./verify.ps1` 验证两端，开发时可加 `-Qa` 构建独立的 Android 测试包。Android 工具链配置见 `local-build.example.psd1`。[项目接手与两端差异](docs/项目接手.md)
 
-**Android 1.10.2 可覆盖升级。1.10.1 或更早版本须先备份。** 1.10.3 沿用 1.10.2 的发布证书。使用更早版本时，请先导出密码加密的 `.avmx`，确认备份可读，然后卸载旧版、安装 1.10.3 并导入。卸载会删除本机历史。包含手动添加账号的备份需要 1.10.3 或更高版本。[完整迁移步骤与证书指纹](docs/v1.10.3发布说明.md#android-安装与升级)
+**Android 1.10.2 和 1.10.3 可覆盖升级。1.10.1 或更早版本须先备份。** 1.10.4 沿用同一发布证书。使用更早版本时，请先导出密码加密的 `.avmx`，确认备份可读，然后卸载旧版、安装 1.10.4 并导入。卸载会删除本机历史。包含手动添加账号的备份需要 1.10.3 或更高版本。[完整迁移步骤与证书指纹](docs/v1.10.4发布说明.md#android-安装与升级)
 
 | 平台 | 下载 | 文档 |
 | --- | --- | --- |
-| Windows 10 / 11 | [Windows v1.10.3 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.3/AccountVerificationManager-v1.10.3-win-portable.zip) | [Windows 使用说明](使用说明.txt) |
-| Android 8.0+ | [Android v1.10.3 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.3/AccountVerificationManager-android-v1.10.3.apk) | [Android 构建与使用说明](android/README.md) |
+| Windows 10 / 11 | [Windows v1.10.4 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.4/AccountVerificationManager-v1.10.4-win-portable.zip) | [Windows 使用说明](使用说明.txt) |
+| Android 8.0+ | [Android v1.10.4 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.4/AccountVerificationManager-android-v1.10.4.apk) | [Android 构建与使用说明](android/README.md) |
 
 ## 账号信息与用量
+
+打开某条记录的“账号信息与登录”后，顶部显示所选账号。无需登录即可复制已保存的账号、密码和当前 2FA 验证码。复制前会重新核对记录，缺失字段或失效记录不会写入剪贴板。密码原样复制，验证码在点击时计算。
 
 在两端打开“账号管理”，点击“添加账号”即可加密保存账号，密码可留空。需要二次验证时，在官方登录页面按提示从邮箱、短信或外部身份验证器取得验证码后填写。保存了 2FA 密钥的记录可在应用内生成验证码。手动添加的记录可通过加密 `.avmx` 在 1.10.3 或更高版本的两端互导。
 
@@ -99,7 +101,7 @@ Android 已恢复防截图、录屏与最近任务预览保护，复制内容标
 
 Android 原生应用位于 [`android/`](android/)，支持 Android 8.0 及以上，无需 Root。解析和验证码离线运行，官方网页登录按需联网。一次性系统自动填充需 Android 12 及以上，Android 8 至 11 可使用手动网页登录。应用支持更换 2FA、历史命名、拍照与上传二维码图片，并智能识别账号记录、纯 2FA 密钥和 Authenticator URI。URI 支持 SHA1/SHA256/SHA512、6/8 位及自定义周期。最近十条历史记录使用 Android Keystore 与 AES-256-GCM 在本机加密保存。
 
-- [Android v1.10.3 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.3/AccountVerificationManager-android-v1.10.3.apk) · [Android 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/android-v1.10.3)
+- [Android v1.10.4 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.4/AccountVerificationManager-android-v1.10.4.apk) · [Android 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/android-v1.10.4)
 - [Android 项目说明](android/README.md) · [功能对应](android/docs/项目理解与功能对应.md) · [验证报告](android/docs/验证报告.md)
 - 1.10.0 验证：64 项单元测试、164 项真机回归检查通过，发布版 Lint 无错误。Windows 4,409 项检查与 OpenAI 真实登录、双格式导出通过；详情见 [登录与文件生成](docs/v1.10.0登录与文件生成.md)。
 - 本机 DPAPI 密文不能直接复制到 Android；1.9.0 可通过密码加密导出文件互导 TOTP 记录。卸载会删除手机本地历史。
@@ -110,15 +112,15 @@ Android 原生应用位于 [`android/`](android/)，支持 Android 8.0 及以上
 
 ## Windows 桌面版
 
-Windows v1.10.3 的智能解析功能与构建说明。
+Windows v1.10.4 的智能解析功能与构建说明。
 
 一个在 Windows 本机运行的账号信息整理与 2FA 智能解析工具。自动识别整条账号记录、纯 Base32 密钥和 Authenticator URI（`otpauth://`），生成对应的验证码并分项复制。
 
-[Windows v1.10.3 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.3/AccountVerificationManager-v1.10.3-win-portable.zip) · [详细使用说明](./使用说明.txt)
+[Windows v1.10.4 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.4/AccountVerificationManager-v1.10.4-win-portable.zip) · [详细使用说明](./使用说明.txt)
 
 ## 使用
 
-1. 从 [Windows v1.10.3 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/v1.10.3) 下载便携压缩包并解压。
+1. 从 [Windows v1.10.4 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/v1.10.4) 下载便携压缩包并解压。
 2. 解压，双击 **账号验证管家.exe**，无需安装或管理员权限。
 3. 粘贴账号记录、纯密钥或 URI，点击 **识别并生成**；也可以点击 **粘贴并解析**，或按 `Ctrl+Enter`。
 4. 点击字段旁的复制按钮，复制账号、密码、密钥或当前验证码。

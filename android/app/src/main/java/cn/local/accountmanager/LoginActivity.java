@@ -3,6 +3,7 @@ package cn.local.accountmanager;
 import android.app.*;
 import android.content.*;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -37,8 +38,10 @@ public final class LoginActivity extends Activity implements LoginFlow.Listener 
     static final String SHOW_ACCOUNT_INFO = "show_account_info";
     private static final int ENABLE_AUTOFILL=207;
     private final Handler main=new Handler(Looper.getMainLooper());
-    private TextView status,loginModeHelp;
+    private TextView status,loginModeHelp,localAccount;
     private Button start,cpa,sub,finish;
+    private Button copyAccount,copyPassword,copyCode;
+    private enum LocalField { ACCOUNT, PASSWORD, OTP }
     private EditText callback;
     private Spinner mode;
     private AppPalette colors;
@@ -89,6 +92,7 @@ public final class LoginActivity extends Activity implements LoginFlow.Listener 
         }
         boolean accountFirst=getIntent().getBooleanExtra(SHOW_ACCOUNT_INFO,false);
         title(content,getString(accountFirst?R.string.login_account_information:R.string.login_export_entry),24);
+        buildLocalCredentials(content);
         if(accountFirst) buildDashboard(content,false);
         LinearLayout loginCard=card(content,colors.surface,12);
         title(loginCard,getString(R.string.login_form_title),18);
@@ -230,6 +234,7 @@ public final class LoginActivity extends Activity implements LoginFlow.Listener 
     }
     private void render(){
         if(isDestroyed())return;
+        renderLocalCredentials(localRecord());
         if(defaultModeAfterLoad&&history.loaded()) {
             defaultModeAfterLoad=false;
             mode.setSelection(initialMethod().ordinal());
@@ -266,6 +271,69 @@ public final class LoginActivity extends Activity implements LoginFlow.Listener 
             status.setText(lastEndNotice.text);
         renderLoginModeHelp();
         renderDashboard();
+    }
+
+    private void buildLocalCredentials(LinearLayout content) {
+        LinearLayout card=card(content,colors.surface,6);
+        title(card,getString(R.string.login_local_credentials),18);
+        localAccount=dashboardLine(card,null,15,colors.ink);
+        localAccount.setId(R.id.login_local_account);
+        localAccount.setSaveEnabled(false);
+        localAccount.setMaxLines(2);
+        localAccount.setEllipsize(TextUtils.TruncateAt.END);
+        localAccount.setTextDirection(View.TEXT_DIRECTION_LTR);
+        Configuration configuration=getResources().getConfiguration();
+        boolean singleRow=configuration.screenWidthDp>=380&&configuration.fontScale<=1.15f;
+        LinearLayout actions=new LinearLayout(this);
+        actions.setOrientation(singleRow?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+        card.addView(actions,spaced(0));
+        copyAccount=button(actions,getString(R.string.login_local_copy_account),()->copyLocalCredential(LocalField.ACCOUNT));
+        copyAccount.setId(R.id.login_copy_account);
+        copyPassword=button(actions,getString(R.string.login_local_copy_password),()->copyLocalCredential(LocalField.PASSWORD));
+        copyPassword.setId(R.id.login_copy_password);
+        copyCode=button(actions,getString(R.string.login_local_copy_otp),()->copyLocalCredential(LocalField.OTP));
+        copyCode.setId(R.id.login_copy_otp);
+        if(singleRow) {
+            for(int i=0;i<actions.getChildCount();i++) {
+                LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,-2,1);
+                size.topMargin=dp(8);
+                if(i>0) size.setMarginStart(dp(6));
+                actions.getChildAt(i).setLayoutParams(size);
+            }
+        }
+    }
+
+    private HistoryEntry localRecord() {
+        return history.loaded()&&!history.failed()?history.find(recordId):null;
+    }
+
+    private void renderLocalCredentials(HistoryEntry entry) {
+        boolean valid=entry!=null;
+        boolean hasAccount=valid&&!entry.account.isEmpty();
+        String name=hasAccount?entry.account:getString(valid?R.string.login_local_no_account
+                :history.loaded()?R.string.login_local_record_unavailable:R.string.login_local_record_loading);
+        if(!TextUtils.equals(localAccount.getText(),name)) localAccount.setText(name);
+        copyAccount.setEnabled(hasAccount);
+        copyPassword.setEnabled(valid&&!entry.password.isEmpty());
+        copyCode.setEnabled(valid&&entry.hasOtp());
+    }
+
+    private void copyLocalCredential(LocalField field) {
+        HistoryEntry entry=localRecord();
+        renderLocalCredentials(entry);
+        if(entry==null) return;
+        String value=switch(field) {
+            case ACCOUNT -> entry.account;
+            case PASSWORD -> entry.password;
+            case OTP -> entry.hasOtp()?entry.currentCode(Totp.now()):"";
+        };
+        if(value.isEmpty()) return;
+        try {
+            PrivacyProtection.copySensitive(this,value);
+            Toast.makeText(this,R.string.login_local_copied,Toast.LENGTH_SHORT).show();
+        } catch(SecurityException e) {
+            Toast.makeText(this,R.string.login_local_copy_failed,Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void restoreAuthorization() {
