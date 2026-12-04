@@ -3,7 +3,6 @@ package cn.local.accountmanager;
 import android.app.*;
 import android.content.*;
 import android.content.ClipboardManager;
-import android.content.res.Configuration;
 import android.graphics.*;
 import android.graphics.drawable.*;
 import android.os.*;
@@ -12,6 +11,7 @@ import android.text.method.PasswordTransformationMethod;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
+import androidx.core.view.ViewCompat;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import java.io.*;
@@ -30,20 +30,23 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     private RetainedTask<String> recordSave;
     private RetentionPeriod submittedRetention;
     private boolean resumed;
+    private AppPalette colors;
     private int background, surface, ink, muted, line, subtle, accent, tint, danger;
     private final Handler timer = new Handler(Looper.getMainLooper());
     private HistoryRepository history;
-    private LinearLayout root, historyList, manualBox;
+    private LinearLayout root, historyList, manualBox, otpCard;
     private ScrollView parsePage, historyPage;
     private TextView status, code, countdown, account, password, secret, issuer, otpBadge, otpIdentity, countLabel, historyNotice, copyUri;
+    private TextView detailHeading;
     private String historyMessage;
     private boolean historyMessageError;
-    private TextView autoButton, manualButton, parseNav, historyNav, clearHistory, showPassword, detected;
+    private TextView autoButton, manualButton, parseNav, historyNav, clearHistory, addAccount, showPassword, detected;
     private EditText input, separator;
     private Track track;
     private final List<TextView> resultButtons = new ArrayList<>();
     private AccountData data;
     private AlertDialog namingDialog;
+    private AddAccountEditor accountEditor;
     private OtpReplacementEditor replacementEditor;
     private TextView replaceOtpButton, expiryButton;
     private RetentionPeriod newRetention;
@@ -62,6 +65,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         boolean auto, history;
         HistoryEntry result;
         OtpReplacementEditor.Draft replacement;
+        AddAccountEditor.Draft addAccount;
     }
     private static final class RetainedTask<T> {
         T result;
@@ -87,10 +91,10 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
             getWindow().setDecorFitsSystemWindows(false);
             getWindow().getDecorView();
             WindowInsetsController controller = getWindow().getInsetsController();
-            if (controller != null) controller.setSystemBarsAppearance(isDark() ? 0 :
+            if (controller != null) controller.setSystemBarsAppearance(colors.dark ? 0 :
                     WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
                     WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
-        } else getWindow().getDecorView().setSystemUiVisibility(isDark() ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        } else getWindow().getDecorView().setSystemUiVisibility(colors.dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         build();
         Session previous = (Session) getLastNonConfigurationInstance();
         if (previous != null) {
@@ -106,21 +110,15 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         } else if (state != null) switchPage(state.getBoolean("history"));
         changed();
         if (previous != null && previous.replacement != null) openReplacement(previous.replacement);
+        if (previous != null && previous.addAccount != null) openAddAccount(previous.addAccount);
     }
 
     private void palette() {
-        boolean dark = isDark();
-        background = Color.parseColor(dark ? "#11181D" : "#F4F6F8");
-        surface = Color.parseColor(dark ? "#1B252B" : "#FFFFFF");
-        ink = Color.parseColor(dark ? "#EFF5F5" : "#1D3037");
-        muted = Color.parseColor(dark ? "#A5B5BD" : "#697D87");
-        line = Color.parseColor(dark ? "#32424A" : "#E4EBEE");
-        subtle = Color.parseColor(dark ? "#222F36" : "#F5F8F9");
-        accent = Color.parseColor(dark ? "#76D6C3" : "#147D70");
-        tint = Color.parseColor(dark ? "#213E3B" : "#E8F4F0");
-        danger = Color.parseColor(dark ? "#FFB4AB" : "#B63E45");
+        colors = AppPalette.from(this);
+        background = colors.background; surface = colors.surface; ink = colors.ink;
+        muted = colors.muted; line = colors.line; subtle = colors.subtle;
+        accent = colors.accent; tint = colors.tint; danger = colors.danger;
     }
-    private boolean isDark() { return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES; }
 
     private void build() {
         root = vertical(); root.setBackgroundColor(background); setContentView(root);
@@ -132,43 +130,44 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
             } else view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             return insets;
         });
-        LinearLayout header = horizontal(); header.setPadding(dp(20), dp(12), dp(12), dp(12));
-        Glyph shield = new Glyph("shield", accent); header.addView(shield, size(36, 40));
-        LinearLayout titles = vertical(); titles.setPadding(dp(10), 0, 0, 0);
-        titles.addView(text("账号验证管家", 22, ink, true));
-        TextView subtitle = text("离线解析  ·  登录按需联网", 11, muted, false);
+        LinearLayout header = horizontal(); header.setPadding(dp(20), dp(12), dp(20), dp(14));
+        Glyph shield = new Glyph("shield", colors.onTint);
+        shield.setBackground(shape(tint, 14, 0)); header.addView(shield, size(44, 44));
+        LinearLayout titles = vertical(); titles.setPadding(dp(12), 0, 0, 0);
+        titles.addView(heading("账号验证管家", 23));
+        TextView subtitle = text("离线解析 · 账号数据本机加密", 12, muted, false);
         titles.addView(subtitle); header.addView(titles, weight());
         TextView help = button("?", subtle, ink, 18, this::showHelp); help.setContentDescription("使用指南与关于");
         header.addView(help, size(44, 44)); root.addView(header);
         FrameLayout pages = new FrameLayout(this); root.addView(pages, new LinearLayout.LayoutParams(-1, 0, 1));
         parsePage = scroll(); historyPage = scroll(); pages.addView(parsePage); pages.addView(historyPage);
-        LinearLayout content = vertical(); content.setPadding(dp(20), dp(6), dp(20), dp(24)); parsePage.addView(content);
+        LinearLayout content = vertical(); content.setPadding(dp(20), dp(2), dp(20), dp(20)); parsePage.addView(content);
         buildInput(content); buildOtp(content); buildDetails(content);
-        TextView privacy = text("●  离线解析，历史本机加密；登录按需联网", 11, muted, false);
-        privacy.setGravity(Gravity.CENTER); privacy.setPadding(0, dp(20), 0, dp(6)); content.addView(privacy);
         LinearLayout historyContent = vertical(); historyContent.setPadding(dp(20), dp(6), dp(20), dp(24)); historyPage.addView(historyContent);
         buildHistory(historyContent);
-        LinearLayout nav = horizontal(); nav.setPadding(dp(20), dp(8), dp(20), dp(8)); nav.setBackgroundColor(surface);
-        parseNav = navItem("智能识别", "scan", R.id.nav_parse, false);
-        historyNav = navItem("历史记录", "history", R.id.nav_history, true);
-        nav.addView(parseNav, new LinearLayout.LayoutParams(0, dp(52), 1));
-        nav.addView(historyNav, new LinearLayout.LayoutParams(0, dp(52), 1)); root.addView(nav);
+        LinearLayout nav = horizontal(); nav.setPadding(dp(20), dp(8), dp(20), dp(8));
+        nav.setBackground(shape(surface, 18, line));
+        parseNav = navItem("智能识别", R.id.nav_parse, false);
+        historyNav = navItem(getString(R.string.history_nav), R.id.nav_history, true);
+        LinearLayout.LayoutParams firstTab = new LinearLayout.LayoutParams(0, dp(48), 1);
+        firstTab.setMarginEnd(dp(8)); nav.addView(parseNav, firstTab);
+        nav.addView(historyNav, new LinearLayout.LayoutParams(0, dp(48), 1)); root.addView(nav);
         resetResult(); renderMode(); switchPage(false);
     }
 
     private void buildInput(LinearLayout content) {
         LinearLayout card = card(); content.addView(card, spaced(0));
-        LinearLayout heading = horizontal(); heading.addView(text("智能识别解析", 17, ink, true), weight());
+        LinearLayout heading = horizontal(); heading.addView(heading("识别账号与 2FA", 19), weight());
         TextView clear = button("清空", surface, muted, 13, () -> {
             newRetention = null; refreshExpiryButton();
             input.setText(""); invalidateResult("已清空当前内容，历史记录仍保留。"); hideKeyboard();
         }); clear.setId(R.id.clear_input); heading.addView(clear, size(60, 44)); card.addView(heading);
-        input = new EditText(this); input.setId(R.id.input); input.setTextSize(14); input.setTextColor(ink); input.setHintTextColor(muted);
+        input = new EditText(this); input.setId(R.id.input); input.setTextSize(15); input.setTextColor(ink); input.setHintTextColor(muted);
         input.setHint("粘贴账号记录、纯 2FA 密钥\n或 otpauth://totp/… 链接");
         input.setGravity(Gravity.TOP | Gravity.START); input.setMinLines(3); input.setMaxLines(6);
         input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE |
                 android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-        input.setPadding(dp(14), dp(14), dp(14), dp(14)); input.setBackground(shape(subtle, 12, line));
+        input.setPadding(dp(14), dp(14), dp(14), dp(14)); input.setBackground(shape(background, 16, line));
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(AccountParser.MAX_INPUT)});
         input.setSaveEnabled(false); input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         input.setContentDescription("待识别的账号记录、2FA 密钥或 Authenticator URI"); input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
@@ -186,20 +185,21 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         separator.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         separator.setFilters(new InputFilter[]{new InputFilter.LengthFilter(128)}); separator.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         manualBox.addView(separator, new LinearLayout.LayoutParams(-1, dp(48))); card.addView(manualBox, spaced(4));
-        detected = text("连续 3 个及以上符号，如 ---、===、|||", 11, muted, false); detected.setPadding(0, dp(8), 0, dp(2)); card.addView(detected);
+        detected = text("连续 3 个及以上符号，如 ---、===、|||", 12, muted, false); detected.setPadding(0, dp(8), 0, dp(2)); card.addView(detected);
         LinearLayout actions = horizontal();
-        TextView paste = button("粘贴并解析", tint, accent, 14, this::pasteAndParse); paste.setId(R.id.paste);
-        expiryButton = button(expiryButtonText(), tint, accent, 12, () -> ExpirationEditor.show(this, newRetention, 0, false, value -> { newRetention = value; refreshExpiryButton(); }));
-        expiryButton.setTag("new-expiration"); card.addView(expiryButton, spaced(8));
-        TextView parse = button("识别并生成", accent, isDark() ? Color.parseColor("#102C26") : Color.WHITE, 14, this::parseInput); parse.setId(R.id.parse);
+        TextView paste = button("粘贴并解析", tint, colors.onTint, 14, this::pasteAndParse); paste.setId(R.id.paste);
+        expiryButton = button(expiryButtonText(), surface, muted, 12, () -> ExpirationEditor.show(this, newRetention, 0, false, value -> { newRetention = value; refreshExpiryButton(); }));
+        expiryButton.setTag("new-expiration");
+        TextView parse = button("识别并生成", accent, colors.onAccent, 14, this::parseInput); parse.setId(R.id.parse);
         LinearLayout.LayoutParams a = new LinearLayout.LayoutParams(0, dp(50), 1); a.setMarginEnd(dp(8)); actions.addView(paste, a);
         actions.addView(parse, new LinearLayout.LayoutParams(0, dp(50), 1)); card.addView(actions, spaced(12));
+        card.addView(expiryButton, spaced(3));
         LinearLayout qrActions = horizontal();
         TextView photo = button("拍照识别二维码", subtle, accent, 13, () -> openQr(QrImportActivity.PHOTO)); photo.setId(R.id.qr_photo);
         TextView upload = button("上传二维码图片", subtle, accent, 13, () -> openQr(QrImportActivity.UPLOAD)); upload.setId(R.id.qr_upload);
         LinearLayout.LayoutParams q = new LinearLayout.LayoutParams(0, dp(48), 1); q.setMarginEnd(dp(8)); qrActions.addView(photo, q);
         qrActions.addView(upload, new LinearLayout.LayoutParams(0, dp(48), 1)); card.addView(qrActions, spaced(8));
-        status = text("自动识别输入类型，按密钥或 URI 参数生成验证码", 11, muted, false); status.setId(R.id.status);
+        status = text("自动识别输入类型，按密钥或 URI 参数生成验证码", 12, muted, false); status.setId(R.id.status);
         status.setPadding(0, dp(10), 0, 0); status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); card.addView(status);
         input.addTextChangedListener(watcher(() -> { if (!suppress) invalidateResult("内容已更改，请重新解析。"); }));
         separator.addTextChangedListener(watcher(() -> { if (!suppress && !automatic) invalidateResult("分隔符已更改，请重新解析。"); }));
@@ -211,29 +211,35 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
 
     private void buildOtp(LinearLayout content) {
         LinearLayout card = vertical(); card.setPadding(dp(20), dp(18), dp(20), dp(18));
-        card.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{Color.parseColor("#193C46"), Color.parseColor("#102B34")}));
-        ((GradientDrawable) card.getBackground()).setCornerRadius(dp(20)); content.addView(card, spaced(16));
-        LinearLayout top = horizontal(); TextView title = text("2FA 动态验证码", 14, Color.parseColor("#D3E8E8"), true); top.addView(title, weight());
-        replaceOtpButton = button("更换 2FA", Color.parseColor("#2B4F58"), Color.WHITE, 12, this::promptReplacement); replaceOtpButton.setId(R.id.replace_otp);
+        otpCard = card;
+        card.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{colors.codeStart, colors.codeEnd}));
+        ((GradientDrawable) card.getBackground()).setCornerRadius(dp(24)); content.addView(card, spaced(16));
+        LinearLayout top = horizontal(); TextView title = text("2FA 动态验证码", 16, colors.codeInk, true);
+        ViewCompat.setAccessibilityHeading(title, true); top.addView(title, weight());
+        replaceOtpButton = button("更换 2FA", colors.codeAction, colors.codeInk, 12, this::promptReplacement); replaceOtpButton.setId(R.id.replace_otp);
         top.addView(replaceOtpButton, size(90, 40));
         card.addView(top);
-        otpIdentity = text("等待智能识别", 11, Color.parseColor("#D3E8E8"), false); otpIdentity.setMaxLines(2); otpIdentity.setEllipsize(TextUtils.TruncateAt.END);
+        otpIdentity = text("等待智能识别", 12, colors.codeInk, false); otpIdentity.setMaxLines(2); otpIdentity.setEllipsize(TextUtils.TruncateAt.END);
         card.addView(otpIdentity, spaced(8));
-        otpBadge = text("SHA1 · 6 位 · 30 秒", 11, Color.parseColor("#A6C8CA"), false); otpBadge.setId(R.id.otp_parameters); card.addView(otpBadge, spaced(6));
-        code = text("--- ---", 42, Color.WHITE, true); code.setId(R.id.code); code.setTypeface(Typeface.create("monospace", Typeface.BOLD));
+        otpBadge = text("SHA1 · 6 位 · 30 秒", 11, colors.codeInk, true);
+        otpBadge.setBackground(shape(colors.codeAction, 12, 0)); otpBadge.setPadding(dp(10), dp(6), dp(10), dp(6));
+        otpBadge.setId(R.id.otp_parameters); LinearLayout.LayoutParams badge = size(-2, -2); badge.topMargin = dp(8); card.addView(otpBadge, badge);
+        code = text("--- ---", 42, colors.codeInk, true); code.setId(R.id.code); code.setTypeface(Typeface.create("monospace", Typeface.BOLD));
         code.setLetterSpacing(0.09f); code.setGravity(Gravity.CENTER); code.setPadding(0, dp(12), 0, dp(4));
         code.setAutoSizeTextTypeUniformWithConfiguration(26, 42, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
         card.addView(code, new LinearLayout.LayoutParams(-1, dp(80)));
-        countdown = text("解析后自动生成", 12, Color.parseColor("#A6C8CA"), false); countdown.setId(R.id.countdown);
+        countdown = text("解析后自动生成", 12, colors.codeMuted, false); countdown.setId(R.id.countdown);
         countdown.setGravity(Gravity.CENTER); card.addView(countdown);
         track = new Track(); card.addView(track, new LinearLayout.LayoutParams(-1, dp(22)));
-        TextView copy = resultButton("复制验证码", R.id.copy_code, () -> data.code(Totp.now()), "验证码", Color.parseColor("#2B4F58"), Color.WHITE);
+        TextView copy = resultButton("复制验证码", R.id.copy_code, () -> data.code(Totp.now()), "验证码", colors.codeAction, colors.codeInk);
         card.addView(copy, new LinearLayout.LayoutParams(-1, dp(48)));
     }
 
     private void buildDetails(LinearLayout content) {
         LinearLayout card = card(); content.addView(card, spaced(16));
-        LinearLayout heading = horizontal(); heading.addView(text("识别结果", 17, ink, true), weight());
+        LinearLayout heading = horizontal();
+        detailHeading=heading("识别结果",19);
+        heading.addView(detailHeading,weight());
         TextView all = resultButton("复制全部", R.id.copy_all, () -> data.copyAll(Totp.now()), "全部结果", tint, accent);
         heading.addView(all, size(88, 44)); card.addView(heading);
         issuer = field(card, "发行方", R.id.issuer, R.id.copy_issuer, () -> data.issuer, false);
@@ -261,19 +267,25 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     }
 
     private void buildHistory(LinearLayout content) {
-        LinearLayout heading = horizontal(); heading.addView(text("最近识别", 26, ink, true), weight());
+        LinearLayout overview = card(); content.addView(overview, spaced(0));
+        LinearLayout heading = horizontal(); heading.addView(heading(getString(R.string.history_nav), 21), weight());
         clearHistory = button("清空历史", surface, danger, 12, this::confirmClearHistory); clearHistory.setId(R.id.clear_history);
-        heading.addView(clearHistory, size(88, 48)); content.addView(heading);
-        countLabel = text("0 / 10 条 · 点击记录恢复", 12, muted, false); countLabel.setPadding(0, dp(8), 0, dp(12)); content.addView(countLabel);
+        heading.addView(clearHistory, size(88, 48)); overview.addView(heading);
+        countLabel = text(getString(R.string.history_count,0), 12, muted, false); countLabel.setPadding(0, dp(3), 0, dp(12)); overview.addView(countLabel);
+        addAccount = button(getString(R.string.account_add_title), accent, colors.onAccent, 14,
+                () -> openAddAccount(new AddAccountEditor.Draft()));
+        addAccount.setId(R.id.add_account);
+        overview.addView(addAccount,new LinearLayout.LayoutParams(-1,dp(48)));
         LinearLayout transfer = horizontal();
-        TextView importButton = button("加密导入", tint, accent, 13, this::pickHistoryImport);
+        TextView importButton = button("加密导入", tint, colors.onTint, 13, this::pickHistoryImport);
         importButton.setTag("history-import");
-        TextView exportButton = button("多选导出", tint, accent, 13, this::exportHistory); exportButton.setTag("history-export");
-        transfer.addView(importButton, new LinearLayout.LayoutParams(0, dp(48), 1)); transfer.addView(exportButton, new LinearLayout.LayoutParams(0, dp(48), 1)); content.addView(transfer);
+        TextView exportButton = button("多选导出", subtle, ink, 13, this::exportHistory); exportButton.setTag("history-export");
+        LinearLayout.LayoutParams transferStart = new LinearLayout.LayoutParams(0, dp(48), 1); transferStart.setMarginEnd(dp(8));
+        transfer.addView(importButton, transferStart); transfer.addView(exportButton, new LinearLayout.LayoutParams(0, dp(48), 1)); overview.addView(transfer,spaced(8));
         historyNotice = text("", 12, danger, false); historyNotice.setPadding(dp(12), dp(12), dp(12), dp(12));
-        historyNotice.setBackground(shape(tint, 12, 0)); content.addView(historyNotice, spaced(0));
+        historyNotice.setBackground(shape(tint, 14, line)); content.addView(historyNotice, spaced(12));
         historyList = vertical(); historyList.setId(R.id.history_list); content.addView(historyList);
-        TextView note = text("最多保留 10 条，置顶优先保留，到期自动删除。\n密码加密文件包含账号、密码、2FA 链接及历史设置。", 11, muted, false);
+        TextView note = text("最多保留 10 条，置顶优先保留，到期自动删除。\n加密备份保存实际存在的账号、密码、2FA 数据和记录设置。", 11, muted, false);
         note.setPadding(0, dp(20), 0, dp(10)); note.setGravity(Gravity.CENTER); content.addView(note);
     }
 
@@ -281,29 +293,31 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         if (historyList == null || isDestroyed()) return;
         ensureCurrentRecord();
         List<HistoryEntry> entries = history.entries();
-        replaceOtpButton.setEnabled(data != null && entries.stream().anyMatch(e -> e.id.equals(selectedId)));
+        replaceOtpButton.setEnabled(data != null && data.hasOtp() && entries.stream().anyMatch(e -> e.id.equals(selectedId)));
         replaceOtpButton.setAlpha(replaceOtpButton.isEnabled() ? 1f : .4f);
         countLabel.setText(getString(R.string.history_count, entries.size()));
         historyNav.setText(entries.isEmpty() ? getString(R.string.history_nav) : getString(R.string.history_nav_count, entries.size()));
         refreshHistoryNotice();
         clearHistory.setEnabled(history.loaded()); clearHistory.setAlpha(history.loaded() ? 1f : .45f);
+        addAccount.setEnabled(history.loaded()&&!history.failed());
+        addAccount.setAlpha(addAccount.isEnabled()?1f:.45f);
         historyList.removeAllViews();
         if (entries.isEmpty()) {
-            LinearLayout empty = card(); empty.setPadding(dp(24), dp(48), dp(24), dp(48));
+            LinearLayout empty = card(); empty.setPadding(dp(24), dp(32), dp(24), dp(32));
             Glyph glyph = new Glyph("history", accent); LinearLayout.LayoutParams gp = size(48, 48); gp.gravity = Gravity.CENTER; empty.addView(glyph, gp);
-            TextView title = text(history.loaded() ? "还没有识别记录" : "正在读取历史…", 17, ink, true); title.setGravity(Gravity.CENTER); empty.addView(title, spaced(16));
-            TextView desc = text("成功识别后会自动保存\n下次打开，依然可以快速复制", 12, muted, false); desc.setGravity(Gravity.CENTER); empty.addView(desc, spaced(10));
+            TextView title = text(history.loaded() ? "还没有保存的记录" : "正在读取记录…", 17, ink, true); title.setGravity(Gravity.CENTER); empty.addView(title, spaced(16));
+            TextView desc = text("可以手动添加账号，或从智能识别保存记录。", 12, muted, false); desc.setGravity(Gravity.CENTER); empty.addView(desc, spaced(10));
             historyList.addView(empty, spaced(8));
         }
         SimpleDateFormat format = new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA);
         for (HistoryEntry e : entries) {
-            LinearLayout card = card(); card.setBackground(shape(surface, 18, e.id.equals(selectedId) ? accent : line));
+            LinearLayout card = card(); card.setBackground(shape(surface, 22, e.id.equals(selectedId) ? accent : line));
             card.setTag("entry:" + e.id);
             LinearLayout titleRow = horizontal();
-            TextView title = text(e.displayName(), 15, ink, true); title.setMaxLines(2); title.setEllipsize(TextUtils.TruncateAt.END);
+            TextView title = heading(e.displayName(), 16); title.setMaxLines(2); title.setEllipsize(TextUtils.TruncateAt.END);
             title.setPadding(0, dp(8), dp(8), dp(8)); title.setMinHeight(dp(44)); title.setGravity(Gravity.CENTER_VERTICAL);
             titleRow.addView(title, weight());
-            TextView rename = button(e.name.isEmpty() ? "命名" : "改名", surface, accent, 12, () -> nameHistory(e));
+            TextView rename = button(e.name.isEmpty() ? "命名" : "改名", subtle, ink, 12, () -> nameHistory(e));
             rename.setTag("history-name:" + e.id); rename.setContentDescription("命名历史记录 " + e.displayName());
             titleRow.addView(rename, size(56, 44)); card.addView(titleRow);
             if (!e.name.isEmpty()) {
@@ -315,11 +329,13 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
             card.setOnClickListener(v -> restore(e)); title.setOnClickListener(v -> restore(e)); meta.setOnClickListener(v -> restore(e));
             title.setContentDescription("恢复历史记录 " + e.displayName()); title.setFocusable(true);
             LinearLayout buttons = horizontal();
-            int[] kinds = e.kind == AccountData.Kind.RECORD ? new int[]{0, 1, 2, 3} : e.account.isEmpty() ? new int[]{4, 2, 3} : new int[]{0, 4, 2, 3};
+            int[] kinds = !e.hasOtp() ? (e.password.isEmpty() ? new int[]{0,3} : new int[]{0,1,3})
+                    : e.kind == AccountData.Kind.RECORD ? new int[]{0, 1, 2, 3}
+                    : e.account.isEmpty() ? new int[]{4, 2, 3} : new int[]{0, 4, 2, 3};
             String[] labels = {"账号", "密码", "验证码", "整组", "密钥"};
             for (int i = 0; i < kinds.length; i++) {
                 final int kind = kinds[i];
-                TextView b = button(labels[kind], tint, accent, 12, null);
+                TextView b = button(labels[kind], kind == 2 ? tint : subtle, kind == 2 ? colors.onTint : ink, 12, null);
                 b.setTag("history-copy-" + kind + ":" + e.account);
                 b.setContentDescription("历史记录 " + e.displayName() + " 复制" + labels[kind]);
                 b.setOnClickListener(v -> {
@@ -330,9 +346,19 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
                 LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, dp(48), 1); if (i < kinds.length - 1) bp.setMarginEnd(dp(6)); buttons.addView(b, bp);
             }
             card.addView(buttons);
-            TextView manage = button((e.pinned ? "已置顶 · " : "") + (e.expiresAt == 0 ? "永久保留" : "到期 " + new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(new Date(e.expiresAt))) + " · 管理", surface, accent, 12, () -> manageHistory(e.id));
+            TextView manage = button((e.pinned ? "已置顶 · " : "") + (e.expiresAt == 0 ? "永久保留" : "到期 " + new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(new Date(e.expiresAt))) + " · " + getString(R.string.history_nav), surface, accent, 12, () -> manageHistory(e.id));
             manage.setTag("history-manage:" + e.id); card.addView(manage, spaced(6)); historyList.addView(card, spaced(12));
         }
+    }
+
+    private void openAddAccount(AddAccountEditor.Draft draft) {
+        if(accountEditor!=null&&accountEditor.dialog.isShowing()) return;
+        if(!draft.saving&&(!history.loaded()||history.failed())) return;
+        accountEditor=new AddAccountEditor(this,draft,history,id->{
+            if(isDestroyed()) return;
+            changed();
+            setStatus(getString(R.string.account_add_saved),false);
+        });
     }
 
     private boolean transferringHistory() {
@@ -443,13 +469,15 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     private void manageHistory(String id) {
         HistoryEntry e = history.find(id); if (e == null) { changed(); return; }
         PrivacyProtection.show(new AlertDialog.Builder(this).setTitle(e.displayName())
-                .setItems(new String[]{"管理到期时间", e.pinned ? "取消置顶" : "置顶", "删除记录", "登录并生成 CPA / sub2api"}, (dialog, which) -> {
+                .setItems(new String[]{"管理到期时间", e.pinned ? "取消置顶" : "置顶", "删除记录",
+                        getString(R.string.login_account_information), getString(R.string.login_export_entry)}, (dialog, which) -> {
                     if (which == 0) ExpirationEditor.show(this, null, e.expiresAt, true, value -> history.manage(id, value == null ? 0 : value.expiresAt(System.currentTimeMillis()), null, this::managementResult));
                     if (which == 1) history.manage(id, null, !e.pinned, this::managementResult);
                     if (which == 2) PrivacyProtection.show(new AlertDialog.Builder(this).setTitle("删除记录？")
                             .setMessage("将删除这条记录及其账号、密码和 2FA 密钥。")
                             .setNegativeButton("取消", null).setPositiveButton("删除", (d, w) -> history.delete(id, this::managementResult)));
-                    if (which == 3) startActivity(new Intent(this, LoginActivity.class).putExtra("record_id", id));
+                    if (which >= 3) startActivity(new Intent(this, LoginActivity.class).putExtra("record_id", id)
+                            .putExtra(LoginActivity.SHOW_ACCOUNT_INFO, which == 3));
                 }).setNegativeButton("取消", null));
     }
 
@@ -461,15 +489,19 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     private void nameHistory(HistoryEntry entry) {
         if (namingDialog != null && namingDialog.isShowing()) return;
         LinearLayout content = vertical(); content.setPadding(dp(24), dp(8), dp(24), 0);
-        TextView identity = text(entry.defaultDisplayName(), 12, muted, false); content.addView(identity);
+        TextView identity = text(entry.defaultDisplayName(), 13, colors.onTint, true);
+        identity.setBackground(shape(tint, 12, 0)); identity.setPadding(dp(12), dp(8), dp(12), dp(8));
+        content.addView(identity);
         EditText name = new EditText(this); name.setId(R.id.history_name_input); name.setSingleLine(true);
         name.setText(entry.name); name.setHint("留空可恢复默认名称"); name.setContentDescription("历史记录名称");
         name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(HistoryEntry.NAME_LIMIT)});
         name.setSaveEnabled(false); name.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         name.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         name.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
-        content.addView(name, new LinearLayout.LayoutParams(-1, dp(54)));
-        TextView hint = text("最多 40 个字符；名称与历史一起在本机加密保存。", 11, muted, false); content.addView(hint);
+        name.setTextColor(ink); name.setHintTextColor(muted); name.setPadding(dp(12), dp(8), dp(12), dp(8));
+        name.setMinHeight(dp(52)); name.setBackground(shape(background, 14, line));
+        content.addView(name, spaced(10));
+        TextView hint = text("最多 40 个字符；名称与历史一起在本机加密保存。", 12, muted, false); content.addView(hint, spaced(8));
         AlertDialog dialog = PrivacyProtection.show(new AlertDialog.Builder(this).setTitle("给历史记录命名")
                 .setView(content).setNegativeButton("取消", null).setPositiveButton("保存", null));
         namingDialog = dialog;
@@ -494,8 +526,8 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
     }
     private void renderMode() {
-        autoButton.setBackground(ripple(automatic ? surface : subtle, 9)); autoButton.setTextColor(automatic ? accent : muted); autoButton.setSelected(automatic);
-        manualButton.setBackground(ripple(automatic ? subtle : surface, 9)); manualButton.setTextColor(automatic ? muted : accent); manualButton.setSelected(!automatic);
+        autoButton.setBackground(ripple(automatic ? tint : subtle, 12)); autoButton.setTextColor(automatic ? colors.onTint : muted); autoButton.setSelected(automatic);
+        manualButton.setBackground(ripple(automatic ? subtle : tint, 12)); manualButton.setTextColor(automatic ? muted : colors.onTint); manualButton.setSelected(!automatic);
         manualBox.setVisibility(automatic ? View.GONE : View.VISIBLE);
         detected.setText(automatic ? "自动区分账号记录、纯密钥和 Authenticator URI" : "账号记录按分隔符拆分；纯密钥和 URI 仍会智能识别");
     }
@@ -509,6 +541,9 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         if (account == null) return;
         account.setText("等待解析"); password.setText("等待解析"); secret.setText("等待解析"); issuer.setText("");
         fieldVisible(issuer, false); fieldVisible(account, false); fieldVisible(password, false); copyUri.setVisibility(View.GONE);
+        fieldVisible(secret,true);
+        otpCard.setVisibility(View.VISIBLE);
+        detailHeading.setText("识别结果");
         otpBadge.setText(OtpParameters.DEFAULT.description()); otpIdentity.setText("等待智能识别");
         password.setTransformationMethod(null); showPassword.setText("显示"); showPassword.setEnabled(false);
         code.setText("--- ---"); code.setContentDescription("当前验证码，等待解析"); countdown.setText("解析后自动生成");
@@ -518,12 +553,18 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     private void showResult() {
         account.setText(data.account); password.setText(data.password); secret.setText(data.secret); issuer.setText(data.issuer);
         fieldVisible(issuer, !data.issuer.isEmpty()); fieldVisible(account, !data.account.isEmpty()); fieldVisible(password, !data.password.isEmpty());
+        boolean hasOtp=data.hasOtp();
+        fieldVisible(secret,hasOtp);
+        otpCard.setVisibility(hasOtp?View.VISIBLE:View.GONE);
+        detailHeading.setText(hasOtp?"识别结果":"账号详情");
         copyUri.setVisibility(data.kind == AccountData.Kind.URI ? View.VISIBLE : View.GONE);
-        otpBadge.setText(data.otp.description()); otpIdentity.setText(data.displayName());
+        if(hasOtp) { otpBadge.setText(data.otp.description()); otpIdentity.setText(data.displayName()); }
         showPassword.setEnabled(true); passwordVisible = false; renderPassword();
         for (TextView b : resultButtons) { b.setEnabled(true); b.setAlpha(1f); }
         findViewById(R.id.copy_account).setEnabled(!data.account.isEmpty()); findViewById(R.id.copy_password).setEnabled(!data.password.isEmpty());
         findViewById(R.id.copy_issuer).setEnabled(!data.issuer.isEmpty());
+        findViewById(R.id.copy_secret).setEnabled(hasOtp);
+        findViewById(R.id.copy_code).setEnabled(hasOtp);
         lastStep = -1; updateCode();
     }
     private void fieldVisible(TextView field, boolean visible) {
@@ -536,7 +577,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         showPassword.setText(passwordVisible ? "隐藏" : "显示"); showPassword.setContentDescription(passwordVisible ? "隐藏密码" : "显示密码");
     }
     private void updateCode() {
-        if (data == null) return;
+        if (data == null || !data.hasOtp()) return;
         long now = Totp.now();
         int period = data.otp.period;
         if (now / period != lastStep) {
@@ -545,7 +586,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
             code.setContentDescription("当前验证码 " + value); lastStep = now / period;
         }
         int remaining = period - (int) (now % period);
-        countdown.setText(getString(R.string.otp_countdown, remaining)); countdown.setTextColor(Color.parseColor(remaining <= 5 ? "#FFD292" : "#A6C8CA"));
+        countdown.setText(getString(R.string.otp_countdown, remaining)); countdown.setTextColor(remaining <= 5 ? colors.codeWarning : colors.codeMuted);
         track.fraction = remaining / (float) period; track.warning = remaining <= 5; track.invalidate();
     }
     private void parseInput() {
@@ -594,7 +635,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         startActivityForResult(new Intent(this, QrImportActivity.class).putExtra(QrImportActivity.MODE, mode), QR_IMPORT);
     }
     private void promptReplacement() {
-        for (HistoryEntry entry : history.entries()) if (entry.id.equals(selectedId)) { openReplacement(new OtpReplacementEditor.Draft(entry)); return; }
+        for (HistoryEntry entry : history.entries()) if (entry.id.equals(selectedId)&&entry.hasOtp()) { openReplacement(new OtpReplacementEditor.Draft(entry)); return; }
         setStatus("请先识别或打开一条已保存的历史记录。", true);
     }
     private void openReplacement(OtpReplacementEditor.Draft draft) {
@@ -656,19 +697,17 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     private void restore(HistoryEntry e) {
         e = history.find(e.id);
         if (e == null) { changed(); setStatus("记录已到期或被移除。", true); return; }
-        resetResult(); suppress = true; automatic = e.automatic;
+        resetResult(); suppress = true;
+        if (e.hasOtp()) automatic=e.automatic;
         if (e.kind == AccountData.Kind.RECORD) separator.setText(e.firstSeparator);
         input.setText(e.originalText()); suppress = false;
         renderMode(); data = e.open(); selectedId = e.id; showResult(); changed(); switchPage(false);
-        parsePage.smoothScrollTo(0, 0); hideKeyboard(); setStatus("已恢复历史记录，可直接复制当前验证码。", false);
+        parsePage.smoothScrollTo(0, 0); hideKeyboard();
+        setStatus(data.hasOtp()?"已恢复历史记录，可直接复制当前验证码。":getString(R.string.account_external_verification),false);
     }
     private void copy(String value, String label, TextView source) {
         try {
-            ClipData clip = ClipData.newPlainText("账号验证管家", value);
-            PersistableBundle extras = new PersistableBundle();
-            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
-            clip.getDescription().setExtras(extras);
-            getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+            PrivacyProtection.copySensitive(this,value);
             CharSequence old = (CharSequence) source.getTag(R.id.copy_all); source.setText("已复制");
             source.postDelayed(() -> source.setText(old), 1100);
             setStatus(label + "已复制", false);
@@ -688,9 +727,20 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
                 })));
     }
     private void showHelp() {
+        ScrollView guide = scroll();
+        LinearLayout sections = vertical(); sections.setPadding(dp(20), 0, dp(20), dp(16)); guide.addView(sections);
+        guideSection(sections, R.string.guide_recognition_title, R.string.guide_recognition);
+        guideSection(sections, R.string.guide_history_title, R.string.guide_history);
+        guideSection(sections, R.string.guide_login_title, R.string.guide_login);
         PrivacyProtection.show(new AlertDialog.Builder(this).setTitle("账号验证管家  " + BuildConfig.VERSION_NAME)
-                .setMessage("可拍照或上传二维码图片识别 2FA，也可直接粘贴账号记录、纯 Base32 2FA 密钥或 Authenticator URI，点击“识别并生成”。\n\n账号记录沿用连续 3 个及以上符号自动分隔；复杂边界可手动指定。密码原文完整保留。\n\n纯密钥使用 SHA1 / 6 位 / 30 秒；支持大小写、分组空白和标准末尾填充。\n\n支持 otpauth://totp/ URI，识别账号和发行方，并读取 algorithm、digits、period。算法支持 SHA1/SHA256/SHA512，位数支持 6/8，周期为正整数秒。缺省值是 SHA1 / 6 位 / 30 秒。HOTP 和批量迁移 URI 暂不支持。\n\n验证码按 URI 实际参数刷新，复制时重新计算。请保持手机系统时间准确。\n\n最近 10 条记录在本机加密保存，升级保留旧历史。纯密钥和 URI 不会虚构密码；历史只显示适用的复制按钮。“复制全部”含密钥，“整组”不含密钥。\n\n解析与验证码离线运行；登录功能按需连接官方网页和授权服务，可生成 CPA / sub2api 文件。卸载会删除历史。复制内容受系统和输入法剪贴板设置影响。")
+                .setView(guide)
                 .setPositiveButton("知道了", null));
+    }
+    private void guideSection(LinearLayout parent, int title, int details) {
+        LinearLayout group = card(); group.setBackground(shape(subtle, 16, 0));
+        group.addView(heading(getString(title), 16));
+        group.addView(text(getString(details), 14, ink, false), spaced(6));
+        parent.addView(group, spaced(10));
     }
     private void setStatus(String message, boolean error) {
         status.setText(message); status.setTextColor(error ? danger : accent);
@@ -703,13 +753,13 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     private void refreshHistoryNotice() {
         boolean failed = history.failed();
         historyNotice.setVisibility(historyMessage != null || failed ? View.VISIBLE : View.GONE);
-        historyNotice.setTextColor(historyMessage != null && !historyMessageError ? accent : danger);
+        historyNotice.setTextColor(historyMessage != null && !historyMessageError ? colors.onTint : danger);
         historyNotice.setText(historyMessage != null ? historyMessage : "历史记录读取或保存失败，原文件已保留。可重试，或明确清空历史后重新保存。");
     }
     private void switchPage(boolean showHistory) {
         historyVisible = showHistory; parsePage.setVisibility(showHistory ? View.GONE : View.VISIBLE); historyPage.setVisibility(showHistory ? View.VISIBLE : View.GONE);
-        parseNav.setBackground(ripple(showHistory ? surface : tint, 14)); parseNav.setTextColor(showHistory ? muted : accent); parseNav.setSelected(!showHistory);
-        historyNav.setBackground(ripple(showHistory ? tint : surface, 14)); historyNav.setTextColor(showHistory ? accent : muted); historyNav.setSelected(showHistory);
+        parseNav.setBackground(ripple(showHistory ? surface : tint, 16)); parseNav.setTextColor(showHistory ? muted : colors.onTint); parseNav.setSelected(!showHistory);
+        historyNav.setBackground(ripple(showHistory ? tint : surface, 16)); historyNav.setTextColor(showHistory ? colors.onTint : muted); historyNav.setSelected(showHistory);
         if (showHistory) { hideKeyboard(); changed(); }
     }
     private void hideKeyboard() {
@@ -724,6 +774,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         if (recordSave != null) recordSave.listener = null;
         if (transferTask != null) transferTask.listener = null;
         if (replacementEditor != null) replacementEditor.close();
+        if (accountEditor != null) accountEditor.close();
         if (data != null) data.close();
         super.onDestroy();
     }
@@ -733,15 +784,16 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         s.recordSave = recordSave; s.submittedRetention = submittedRetention; s.transferTask = transferTask;
         if (data != null) s.result = HistoryEntry.fromData("", data, automatic, 0);
         if (replacementEditor != null) s.replacement = replacementEditor.retainedDraft();
+        if (accountEditor != null) s.addAccount = accountEditor.retainedDraft();
         return s;
     }
 
     private interface Value { String get(); }
     private TextView resultButton(String title, int id, Value value, String label, int fill, int foreground) {
         TextView b = button(title, fill, foreground, 13, null); b.setId(id);
-        b.setOnClickListener(v -> { if (data != null && ensureCurrentRecord()) { updateCode(); if (data != null) copy(value.get(), label, b); } }); resultButtons.add(b); return b;
+        b.setOnClickListener(v -> { if (b.isEnabled() && data != null && ensureCurrentRecord()) { updateCode(); if (data != null) copy(value.get(), label, b); } }); resultButtons.add(b); return b;
     }
-    private TextView navItem(String title, String icon, int id, boolean history) {
+    private TextView navItem(String title, int id, boolean history) {
         TextView b = button(title, surface, muted, 14, () -> switchPage(history)); b.setId(id); return b;
     }
     private TextView button(String title, int fill, int color, int sp, Runnable action) {
@@ -756,6 +808,11 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         return v;
     }
     private TextView label(String value) { TextView t = text(value, 11, muted, false); t.setPadding(0, dp(8), 0, dp(8)); return t; }
+    private TextView heading(String value, int sp) {
+        TextView heading = text(value, sp, ink, true);
+        ViewCompat.setAccessibilityHeading(heading, true);
+        return heading;
+    }
     private TextView text(String value, int sp, int color, boolean bold) {
         TextView t = new TextView(this); t.setText(value); t.setTextSize(sp); t.setTextColor(color);
         t.setFontFeatureSettings("kern"); t.setIncludeFontPadding(false); t.setLineSpacing(dp(3), 1f);
@@ -763,10 +820,10 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     }
     private LinearLayout vertical() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
     private LinearLayout horizontal() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.HORIZONTAL); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
-    private LinearLayout card() { LinearLayout l = vertical(); l.setPadding(dp(16), dp(12), dp(16), dp(16)); l.setBackground(shape(surface, 18, line)); return l; }
+    private LinearLayout card() { LinearLayout l = vertical(); l.setPadding(dp(16), dp(14), dp(16), dp(16)); l.setBackground(shape(surface, 22, line)); return l; }
     private ScrollView scroll() { ScrollView s = new ScrollView(this); s.setFillViewport(false); s.setClipToPadding(false); s.setVerticalScrollBarEnabled(false); s.setLayoutParams(new FrameLayout.LayoutParams(-1, -1)); return s; }
     private GradientDrawable shape(int fill, int radius, int stroke) { GradientDrawable d = new GradientDrawable(); d.setColor(fill); d.setCornerRadius(dp(radius)); if (stroke != 0) d.setStroke(dp(1), stroke); return d; }
-    private RippleDrawable ripple(int fill, int radius) { return new RippleDrawable(android.content.res.ColorStateList.valueOf(Color.parseColor("#227A9E98")), shape(fill, radius, 0), shape(Color.WHITE, radius, 0)); }
+    private RippleDrawable ripple(int fill, int radius) { return colors.button(this, fill, radius); }
     private LinearLayout.LayoutParams size(int width, int height) { return new LinearLayout.LayoutParams(width < 0 ? width : dp(width), height < 0 ? height : dp(height)); }
     private LinearLayout.LayoutParams spaced(int top) { LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.topMargin = dp(top); return p; }
     private LinearLayout.LayoutParams weight() { return new LinearLayout.LayoutParams(0, -2, 1); }
@@ -780,8 +837,9 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         float fraction; boolean warning; private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         Track() { super(MainActivity.this); setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO); }
         @Override protected void onDraw(Canvas c) {
-            float y = getHeight() / 2f; paint.setColor(Color.parseColor("#36535C")); c.drawRoundRect(0, y - dp(2), getWidth(), y + dp(2), dp(2), dp(2), paint);
-            paint.setColor(Color.parseColor(warning ? "#FFD292" : "#7DD4C2")); c.drawRoundRect(0, y - dp(2), getWidth() * fraction, y + dp(2), dp(2), dp(2), paint);
+            float y = getHeight() / 2f; paint.setColor(colors.codeTrack); c.drawRoundRect(0, y - dp(2), getWidth(), y + dp(2), dp(2), dp(2), paint);
+            paint.setColor(warning ? colors.codeWarning : colors.codeFill);
+            if (fraction > 0) c.drawRoundRect(0, y - dp(2), getWidth() * fraction, y + dp(2), dp(2), dp(2), paint);
         }
     }
     private final class Glyph extends View {

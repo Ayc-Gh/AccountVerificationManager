@@ -27,6 +27,10 @@ public final class HistoryEntry {
     public HistoryEntry(String id, String account, String password, String secret, String first, String last, boolean automatic, long time,
                         AccountData.Kind kind, String issuer, OtpParameters otp, String name, long expiresAt, boolean pinned) {
         if (expiresAt < 0) throw new IllegalArgumentException("到期时间无效。");
+        if (kind == AccountData.Kind.ACCOUNT_ONLY) {
+            AccountData.validateAccountOnly(account, password, secret, first, last, issuer, otp);
+            if (automatic) throw new IllegalArgumentException("手动新增的账号不能标记为自动识别。");
+        }
         this.expiresAt = expiresAt; this.pinned = pinned;
         this.id = id; this.account = account; this.password = password; this.secret = secret;
         firstSeparator = first; lastSeparator = last; this.automatic = automatic; recognizedAt = time;
@@ -51,11 +55,17 @@ public final class HistoryEntry {
         return new HistoryEntry(id, account, password, secret, firstSeparator, lastSeparator, automatic, recognizedAt, kind, issuer, otp, name, expires, pin);
     }
     public static HistoryEntry fromData(String id, AccountData data, boolean automatic, long time) {
-        return new HistoryEntry(id, data.account, data.password, data.secret, data.firstSeparator, data.lastSeparator, automatic, time,
+        return new HistoryEntry(id, data.account, data.password, data.secret, data.firstSeparator, data.lastSeparator,
+                automatic && data.hasOtp(), time,
                 data.kind, data.issuer, data.otp);
     }
+    public boolean hasOtp() { return kind != AccountData.Kind.ACCOUNT_ONLY; }
     public AccountData open() { return new AccountData(account, password, secret, firstSeparator, lastSeparator, kind, issuer, otp); }
     public String originalText() { try (AccountData data = open()) { return data.originalText(); } }
+    public String authorizationBinding() {
+        // Preserve the existing encrypted authorizations' binding for all previous record kinds.
+        return hasOtp() ? originalText() : "ACCOUNT_ONLY\0" + account.length() + ":" + account + password;
+    }
     public String displayName() { return name.isEmpty() ? defaultDisplayName() : name; }
     public String defaultDisplayName() { try (AccountData data = open()) { return data.displayName(); } }
     public String typeDescription() { try (AccountData data = open()) { return data.typeDescription(); } }

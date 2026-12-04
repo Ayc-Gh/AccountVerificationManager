@@ -62,10 +62,15 @@ public final class EncryptedHistoryStore {
         write(next); return next;
     }
     public synchronized List<HistoryEntry> recordWithRetention(AccountData data, boolean automatic, RetentionPeriod period) throws IOException, GeneralSecurityException {
+        return recordWithRetention(data, automatic, period, "");
+    }
+
+    public synchronized List<HistoryEntry> recordWithRetention(AccountData data, boolean automatic, RetentionPeriod period,
+                                                                 String initialName) throws IOException, GeneralSecurityException {
         List<HistoryEntry> current = load(); long now = System.currentTimeMillis();
         boolean duplicate = current.stream().anyMatch(e -> HistoryModel.matches(e, data));
         long expires = period == null || duplicate ? 0 : period.expiresAt(now);
-        List<HistoryEntry> next = HistoryModel.record(current, data, automatic, now, expires);
+        List<HistoryEntry> next = HistoryModel.record(current, data, automatic, now, expires, initialName);
         write(next); return next;
     }
 

@@ -24,8 +24,8 @@ android {
         applicationId = "cn.local.accountmanager"
         minSdk = 26
         targetSdk = 37
-        versionCode = 11002
-        versionName = "1.10.2"
+        versionCode = 11003
+        versionName = "1.10.3"
         testInstrumentationRunner = "cn.local.accountmanager.AcceptanceInstrumentation"
     }
     signingConfigs.create("personal") {

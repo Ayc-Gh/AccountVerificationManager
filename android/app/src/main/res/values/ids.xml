@@ -26,6 +26,11 @@
     <item name="show_password" type="id" />
     <item name="nav_parse" type="id" />
     <item name="nav_history" type="id" />
+    <item name="add_account" type="id" />
+    <item name="add_account_account" type="id" />
+    <item name="add_account_password" type="id" />
+    <item name="add_account_retention" type="id" />
+    <item name="add_account_feedback" type="id" />
     <item name="history_list" type="id" />
     <item name="clear_history" type="id" />
     <item name="history_name_input" type="id" />

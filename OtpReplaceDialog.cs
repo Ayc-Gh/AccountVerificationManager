@@ -27,13 +27,20 @@ namespace AccountSplit2FA
             AutoScaleDimensions = new SizeF(96, 96); AutoScaleMode = AutoScaleMode.Dpi;
             FormBorderStyle = FormBorderStyle.FixedDialog; StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false; MinimizeBox = false; MaximizeBox = false;
-            ClientSize = new Size(520, 468); Padding = new Padding(24); DoubleBuffered = true;
+            ClientSize = new Size(540, 500); Padding = new Padding(24); DoubleBuffered = true;
             TableLayoutPanel layout = Grid(1, 12); layout.Dock = DockStyle.Fill;
-            foreach (int height in new int[] { 34, 24, 40, 12, 34, 8, 74, 8, 80, 38, 28, 40 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            foreach (int height in new int[] { 36, 21, 54, 12, 38, 8, 82, 10, 88, 33, 30, 40 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
             layout.Controls.Add(Label("更换 2FA", 18, Theme.Ink, true), 0, 0);
-            layout.Controls.Add(Label("保留当前账号、密码和历史名称", 9, Theme.Muted, false), 0, 1);
+            layout.Controls.Add(Label("当前记录", 9, Theme.Muted, false), 0, 1);
+            Card account = new Card { Dock = DockStyle.Fill, Padding = new Padding(12, 5, 12, 5), FillColor = Theme.Sage, BorderColor = Theme.Sage, Radius = 12 };
+            TableLayoutPanel accountInfo = Grid(1, 2); accountInfo.Dock = DockStyle.Fill;
+            accountInfo.RowStyles.Add(new RowStyle(SizeType.Percent, 55));
+            accountInfo.RowStyles.Add(new RowStyle(SizeType.Percent, 45));
             Label identity = Label(entry.DisplayName + (entry.Name.Length > 0 ? " · " + entry.DefaultDisplayName : ""), 10, Theme.Ink, true);
-            identity.AutoEllipsis = true; layout.Controls.Add(identity, 0, 2);
+            identity.AutoEllipsis = true;
+            accountInfo.Controls.Add(identity, 0, 0);
+            accountInfo.Controls.Add(Label("保留账号、密码和历史名称", 9, Theme.Muted, false), 0, 1);
+            account.Controls.Add(accountInfo); layout.Controls.Add(account, 0, 2);
             TableLayoutPanel imports = Grid(3, 1); imports.Dock = DockStyle.Fill;
             for (int i = 0; i < 3; i++) imports.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.333F));
             ActionButton oldCopy = Button("复制旧验证码", ButtonKind.Secondary);
@@ -42,15 +49,15 @@ namespace AccountSplit2FA
             paste.Click += delegate { try { if (Clipboard.ContainsText()) replacementInput.Text = Clipboard.GetText(); else Error("剪贴板中没有文本。"); } catch (ExternalException) { Error("剪贴板暂时不可用，请重试。"); } };
             upload = Button("上传二维码", ButtonKind.Secondary); upload.Click += delegate { Upload(); };
             imports.Controls.Add(oldCopy, 0, 0); imports.Controls.Add(paste, 1, 0); imports.Controls.Add(upload, 2, 0); layout.Controls.Add(imports, 0, 4);
-            InputFrame inputFrame = new InputFrame { Dock = DockStyle.Fill, FillColor = Color.White, Padding = new Padding(12, 10, 12, 8) };
+            InputFrame inputFrame = new InputFrame { Dock = DockStyle.Fill, FillColor = Theme.Paper, Padding = new Padding(12, 10, 12, 8) };
             replacementInput = new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None,
-                Font = new Font("Consolas", 10), MaxLength = 16384, AccessibleName = "新的2FA密钥或URI", BackColor = Color.White };
+                Font = new Font("Consolas", 10), MaxLength = 16384, AccessibleName = "新的 2FA 密钥或 URI", BackColor = Theme.Paper, ForeColor = Theme.Ink };
             inputFrame.Controls.Add(replacementInput); inputFrame.Watch(replacementInput); layout.Controls.Add(inputFrame, 0, 6);
             Card card = new Card { Dock = DockStyle.Fill, Padding = new Padding(14, 8, 14, 8), FillColor = Theme.Navy, BorderColor = Theme.Navy };
             TableLayoutPanel codes = Grid(2, 2); codes.Dock = DockStyle.Fill;
             codes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); codes.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
             codes.RowStyles.Add(new RowStyle(SizeType.Absolute, 22)); codes.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            parameters = Label("粘贴新密钥或导入二维码后预览", 8.5F, Color.FromArgb(174, 190, 216), false); parameters.AutoEllipsis = true;
+            parameters = Label("粘贴新密钥或导入二维码后预览", 9, Theme.OnDarkMuted, false); parameters.AutoEllipsis = true;
             codes.Controls.Add(parameters, 0, 0); codes.SetColumnSpan(parameters, 2);
             newCode = Label("--- ---", 24, Color.White, true); newCode.Font = new Font("Consolas", 24, FontStyle.Bold); codes.Controls.Add(newCode, 0, 1);
             copyNew = Button("复制新验证码", ButtonKind.OnDark); copyNew.Margin = new Padding(0, 3, 0, 1);
@@ -113,7 +120,7 @@ namespace AccountSplit2FA
             qrChoices.Show(upload, new Point(0, upload.Height));
         }
         private void Copy(string value, string message) { if (valid != null && !valid()) { Close(); return; } try { SensitiveClipboard.Write(value); feedback.Text = message; feedback.ForeColor = Theme.Muted; } catch (ExternalException) { Error("剪贴板暂时不可用，请重试。"); } }
-        private void Error(string message) { feedback.Text = message; feedback.ForeColor = Color.FromArgb(197, 64, 77); }
+        private void Error(string message) { feedback.Text = message; feedback.ForeColor = Theme.Danger; }
         protected override bool ProcessDialogKey(Keys keyData) { if (keyData == Keys.Escape) { Close(); return true; } return base.ProcessDialogKey(keyData); }
         protected override void Dispose(bool disposing) { if (disposing) { if (timer != null) timer.Dispose(); if (preview != null) preview.Dispose(); original.Dispose(); } base.Dispose(disposing); }
         private static TableLayoutPanel Grid(int columns, int rows) {

@@ -47,7 +47,9 @@ if ($LASTEXITCODE -ne 0) { throw 'History test compilation failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'History verification failed.' }
 
 $oauthTestExe = Join-Path $checksDir 'OAuthTests.exe'
-& $compilerPath /nologo /target:exe /optimize+ /r:System.Web.Extensions.dll /r:System.Security.dll "/out:$oauthTestExe" (Join-Path $projectDir 'OAuth.cs') (Join-Path $projectDir 'BrowserLogin.cs') $corePath $historyPath (Join-Path $projectDir 'OAuthTests.cs')
+$usagePath = Join-Path $projectDir 'AccountUsage.cs'
+$sessionPath = Join-Path $projectDir 'LoginSessionStore.cs'
+& $compilerPath /nologo /target:exe /optimize+ /r:System.Web.Extensions.dll /r:System.Security.dll "/out:$oauthTestExe" (Join-Path $projectDir 'OAuth.cs') (Join-Path $projectDir 'BrowserLogin.cs') $usagePath $sessionPath $corePath $historyPath (Join-Path $projectDir 'OAuthTests.cs')
 if ($LASTEXITCODE -ne 0) { throw 'OAuth test compilation failed.' }
 & $oauthTestExe
 if ($LASTEXITCODE -ne 0) { throw 'OAuth verification failed.' }
@@ -60,7 +62,7 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
 $appExe = Join-Path $releaseDir '账号验证管家.exe'
 $transferUiPath = Join-Path $projectDir 'HistoryTransferUi.cs'
 $otpDialogPath = Join-Path $projectDir 'OtpReplaceDialog.cs'
-$loginSources = @((Join-Path $projectDir 'OAuth.cs'), (Join-Path $projectDir 'BrowserLogin.cs'), (Join-Path $projectDir 'LoginDialog.cs'))
+$loginSources = @((Join-Path $projectDir 'OAuth.cs'), (Join-Path $projectDir 'BrowserLogin.cs'), (Join-Path $projectDir 'LoginDialog.cs'), $usagePath, $sessionPath)
 & $compilerPath /nologo /target:winexe /platform:anycpu /optimize+ /r:System.Windows.Forms.dll /r:System.Security.dll /r:System.Web.Extensions.dll @qrReferences "/win32manifest:$(Join-Path $projectDir 'app.manifest')" "/win32icon:$iconPath" "/out:$appExe" @loginSources $corePath $historyPath $transferPath $qrPath $otpDialogPath $transferUiPath (Join-Path $projectDir 'Program.cs') (Join-Path $projectDir 'AssemblyInfo.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Application compilation failed.' }
 $uiCheckExe = Join-Path $checksDir 'UiChecks.exe'

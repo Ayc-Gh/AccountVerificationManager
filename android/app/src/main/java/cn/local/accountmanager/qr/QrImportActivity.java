@@ -2,12 +2,19 @@ package cn.local.accountmanager.qr;
 
 import android.app.*;
 import android.content.*;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.view.*;
 import android.widget.*;
 import androidx.core.content.FileProvider;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+import cn.local.accountmanager.AppPalette;
 import cn.local.accountmanager.core.QrDecoder;
 import cn.local.accountmanager.R;
 import cn.local.accountmanager.PrivacyProtection;
@@ -23,15 +30,54 @@ public final class QrImportActivity extends Activity {
     private Uri photoUri, imageUri;
     private boolean launched;
     private TextView message;
+    private ProgressBar progress;
+    private AppPalette palette;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         PrivacyProtection.apply(this);
-        LinearLayout layout = new LinearLayout(this); layout.setOrientation(LinearLayout.VERTICAL);
-        int padding = (int)(24 * getResources().getDisplayMetrics().density); layout.setPadding(padding, padding * 2, padding, padding);
-        message = new TextView(this); message.setTextSize(18); message.setText(R.string.qr_import_opening); layout.addView(message);
-        Button cancel = new Button(this); cancel.setText(R.string.qr_import_cancel); cancel.setOnClickListener(v -> finish()); layout.addView(cancel);
-        setContentView(layout);
+        palette = AppPalette.from(this);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true); scroll.setBackgroundColor(palette.background);
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL); layout.setGravity(Gravity.CENTER_VERTICAL);
+        int padding = AppPalette.dp(this, 24); layout.setPadding(padding, padding, padding, padding);
+        scroll.addView(layout);
+
+        LinearLayout card = new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(palette.shape(this, palette.surface, 18, true));
+        int inset = AppPalette.dp(this, 16); card.setPadding(inset, inset, inset, inset);
+        layout.addView(card, new LinearLayout.LayoutParams(-1, -2));
+        TextView title = new TextView(this);
+        title.setText(R.string.qr_import_title); title.setTextSize(20); title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(palette.ink); card.addView(title, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout status = new LinearLayout(this); status.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams statusLayout = new LinearLayout.LayoutParams(-1, -2);
+        statusLayout.topMargin = AppPalette.dp(this, 10); card.addView(status, statusLayout);
+        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
+        progress.setIndeterminateTintList(ColorStateList.valueOf(palette.accent));
+        progress.setVisibility(View.GONE); progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams progressLayout = new LinearLayout.LayoutParams(AppPalette.dp(this, 24), AppPalette.dp(this, 24));
+        progressLayout.setMarginEnd(AppPalette.dp(this, 10)); status.addView(progress, progressLayout);
+        message = new TextView(this); message.setTextSize(15); message.setTextColor(palette.muted);
+        message.setText(R.string.qr_import_opening); message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        status.addView(message, new LinearLayout.LayoutParams(0, -2, 1));
+
+        Button cancel = new Button(this); cancel.setText(R.string.qr_import_cancel); cancel.setAllCaps(false);
+        cancel.setMinHeight(AppPalette.dp(this, 48)); cancel.setTextColor(palette.ink);
+        cancel.setBackgroundTintList(ColorStateList.valueOf(palette.subtle)); cancel.setOnClickListener(v -> finish());
+        LinearLayout.LayoutParams cancelLayout = new LinearLayout.LayoutParams(-1, -2);
+        cancelLayout.topMargin = AppPalette.dp(this, 14); card.addView(cancel, cancelLayout);
+        setContentView(scroll);
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            ViewCompat.setOnApplyWindowInsetsListener(scroll, (view, insets) -> {
+                Insets safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                return insets;
+            });
+            ViewCompat.requestApplyInsets(scroll);
+        }
         if (state != null) {
             launched = state.getBoolean("launched");
             String photo = state.getString("photo_uri"), image = state.getString("image_uri");
@@ -77,6 +123,7 @@ public final class QrImportActivity extends Activity {
     }
 
     private void decode() {
+        progress.setVisibility(View.VISIBLE);
         message.setText(R.string.qr_import_decoding);
         worker.execute(() -> {
             try {
@@ -85,11 +132,16 @@ public final class QrImportActivity extends Activity {
                     if (isFinishing() || isDestroyed()) return;
                     if (choices.size() == 1) complete(choices.get(0));
                     else {
+                        progress.setVisibility(View.GONE);
+                        message.setText("请选择要导入的二维码。");
                         String[] labels = new String[choices.size()];
                         for (int i = 0; i < labels.length; i++) labels[i] = (i + 1) + ". " + QrDecoder.describe(choices.get(i));
-                        PrivacyProtection.show(new AlertDialog.Builder(this).setTitle("选择要识别的 2FA 二维码")
+                        AlertDialog picker = PrivacyProtection.show(new AlertDialog.Builder(this).setTitle("选择要识别的 2FA 二维码")
                                 .setItems(labels, (dialog, which) -> complete(choices.get(which)))
                                 .setNegativeButton("取消", (dialog, which) -> finish()).setOnCancelListener(dialog -> finish()));
+                        picker.getListView().setDivider(new ColorDrawable(palette.line));
+                        picker.getListView().setDividerHeight(AppPalette.dp(this, 1));
+                        picker.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(palette.ink);
                     }
                 });
             } catch (Exception e) {

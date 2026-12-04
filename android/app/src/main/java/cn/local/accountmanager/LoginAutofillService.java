@@ -11,6 +11,7 @@ import android.util.Base64;
 import android.view.ViewStructure.HtmlInfo;
 import android.view.autofill.*;
 import android.widget.RemoteViews;
+import cn.local.accountmanager.core.HistoryEntry;
 import cn.local.accountmanager.core.OAuthLogin;
 import java.net.URI;
 import java.security.MessageDigest;
@@ -22,7 +23,9 @@ public final class LoginAutofillService extends AutofillService {
     // Older releases can keep the filled Dataset in the browser's autofill session.
     static final int MIN_AUTOFILL_API = Build.VERSION_CODES.S;
     private static final Pattern AUTHENTICATOR_LABEL=Pattern.compile("authenticator|authentication app|身份验证器|身份验证应用|验证器");
-    private static final Pattern EMAIL_CODE_LABEL=Pattern.compile("email[^\n]{0,30}code|code[^\n]{0,30}email|邮箱验证码|邮件验证码");
+    private static final Pattern REMOTE_CODE_LABEL=Pattern.compile(
+            "e-?mail[^\n]{0,30}code|code[^\n]{0,30}e-?mail|\\bsms\\b|text message|phone[^\n]{0,35}code|code[^\n]{0,35}phone"
+                    + "|邮箱验证码|邮件验证码|郵件驗證碼|電子郵件|短信|簡訊|短訊|手机验证码|手機驗證碼");
     // SHA-512 certificate pins from Microsoft's Android MSAL browser safelist.
     private static final Map<String,List<String>> PINS=new LinkedHashMap<>();
     static {
@@ -47,7 +50,7 @@ public final class LoginAutofillService extends AutofillService {
         cn.local.accountmanager.core.HistoryEntry selected=flow.current();if(selected==null){callback.onSuccess(null);return;}
         AssistStructure structure=request.getFillContexts().get(request.getFillContexts().size()-1).getStructure();
         if(structure.getActivityComponent()==null||!trusted(this,structure.getActivityComponent().getPackageName())){callback.onSuccess(null);return;}
-        Fields fields=fields(structure,flow.login.provider,selected.otp.digits);
+        Fields fields=fieldsForRecord(structure,flow.login.provider,selected);
         if(fields.ids().isEmpty()||cancellation.isCanceled()||flow.current()==null){callback.onSuccess(null);return;}
         RemoteViews presentation=new RemoteViews(getPackageName(),android.R.layout.simple_list_item_1);presentation.setTextViewText(android.R.id.text1,"填入此次选择的历史账号");
         PendingIntent pending=authentication(this,flow.login.state,fields.ids(),fields.roles());
@@ -55,10 +58,23 @@ public final class LoginAutofillService extends AutofillService {
         dataset.setAuthentication(pending.getIntentSender());
         callback.onSuccess(new FillResponse.Builder().addDataset(dataset.build()).build());
     }
+    static Fields fieldsForRecord(AssistStructure structure,OAuthLogin.Provider provider,HistoryEntry selected){
+        Fields fields=fields(structure,provider,selected.hasOtp()?selected.otp.digits:0);
+        for(int index=fields.roles().size()-1;index>=0;index--){
+            String role=fields.roles().get(index);
+            if((role.equals("account")&&selected.account.isEmpty())||(role.equals("password")&&selected.password.isEmpty())){
+                fields.roles().remove(index);fields.ids().remove(index);
+            }
+        }
+        return fields;
+    }
     static Fields fields(AssistStructure structure,OAuthLogin.Provider provider,int digits){
         ArrayList<AutofillId> ids=new ArrayList<>();ArrayList<String> roles=new ArrayList<>();
-        StringBuilder labels=new StringBuilder();for(int i=0;i<structure.getWindowNodeCount();i++)labels(structure.getWindowNodeAt(i).getRootViewNode(),provider,null,labels,0);
-        boolean totp=isAuthenticatorPrompt(labels.toString());
+        boolean totp=false;
+        if(digits>0){
+            StringBuilder labels=new StringBuilder();for(int i=0;i<structure.getWindowNodeCount();i++)labels(structure.getWindowNodeAt(i).getRootViewNode(),provider,null,labels,0);
+            totp=isAuthenticatorPrompt(labels.toString());
+        }
         for(int i=0;i<structure.getWindowNodeCount();i++)scan(structure.getWindowNodeAt(i).getRootViewNode(),provider,null,totp,ids,roles,0);
         int single=Collections.frequency(roles,"otp-single"),whole=Collections.frequency(roles,"otp");
         if(single>0){int digit=0;for(int i=roles.size()-1;i>=0;i--)if(roles.get(i).equals("otp-single")){if(whole==0&&single==digits)roles.set(i,"otp:"+(single-1-digit++));else{roles.remove(i);ids.remove(i);}}}
@@ -89,7 +105,7 @@ public final class LoginAutofillService extends AutofillService {
     }
     static boolean isAuthenticatorPrompt(String labels){
         String text=labels.toLowerCase(Locale.ROOT);
-        return AUTHENTICATOR_LABEL.matcher(text).find()&&!EMAIL_CODE_LABEL.matcher(text).find();
+        return AUTHENTICATOR_LABEL.matcher(text).find()&&!REMOTE_CODE_LABEL.matcher(text).find();
     }
     private static void scan(AssistStructure.ViewNode node,OAuthLogin.Provider provider,String inherited,boolean otpContext,ArrayList<AutofillId> ids,ArrayList<String> roles,int depth){
         if(depth>100||ids.size()>=30)return;
@@ -113,7 +129,10 @@ public final class LoginAutofillService extends AutofillService {
         String type=attrs.getOrDefault("type","");
         boolean single=attrs.getOrDefault("maxlength","").equals("1");
         if(single||autocomplete.contains("one-time-code")||name.matches(".*(totp|otp|code).*")||hints.contains("otp")||hints.contains("one-time-code")){
-            return totp?(single?"otp-single":"otp"):"";
+            String label=name+" "+hints+" "+attrs.getOrDefault("label","")+" "+attrs.getOrDefault("placeholder","");
+            boolean remote=name.contains("sms")||name.matches(".*(?:phone|text)[_-]?code.*")
+                    ||REMOTE_CODE_LABEL.matcher(label).find();
+            return totp&&!remote?(single?"otp-single":"otp"):"";
         }
         if(!autocomplete.contains("new-password")&&!hints.contains("newpassword")&&!hints.contains("new-password")&&(type.equals("password")||hints.contains("password")))return "password";
         if(type.equals("email")||autocomplete.equals("username")||autocomplete.equals("email")||hints.contains("email")||hints.contains("username"))return "account";

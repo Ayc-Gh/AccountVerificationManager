@@ -2,6 +2,7 @@ package cn.local.accountmanager.core;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 public final class HistoryModel {
@@ -12,7 +13,7 @@ public final class HistoryModel {
     }
     public static boolean matches(HistoryEntry e, AccountData data) {
         return e.account.equals(data.account) && e.password.equals(data.password) && e.secret.equals(data.secret)
-                && e.kind == data.kind && e.issuer.equals(data.issuer) && e.otp.equals(data.otp);
+                && e.kind == data.kind && e.issuer.equals(data.issuer) && Objects.equals(e.otp, data.otp);
     }
     public static List<HistoryEntry> active(List<HistoryEntry> old, long now) {
         List<HistoryEntry> next = new ArrayList<>();
@@ -26,13 +27,16 @@ public final class HistoryModel {
         return next;
     }
     public static List<HistoryEntry> record(List<HistoryEntry> old, AccountData data, boolean auto, long time, long expires) {
+        return record(old, data, auto, time, expires, "");
+    }
+    public static List<HistoryEntry> record(List<HistoryEntry> old, AccountData data, boolean auto, long time,
+                                            long expires, String initialName) {
         List<HistoryEntry> next = new ArrayList<>();
         boolean pinned = false, duplicate = false;
         String id = UUID.randomUUID().toString();
-        String name = "";
+        String name = HistoryEntry.normalizeName(initialName);
         for (HistoryEntry e : active(old, time)) {
-            if (e.account.equals(data.account) && e.password.equals(data.password) && e.secret.equals(data.secret)
-                    && e.kind == data.kind && e.issuer.equals(data.issuer) && e.otp.equals(data.otp)) { id = e.id; name = e.name; expires = e.expiresAt; pinned = e.pinned; duplicate = true; }
+            if (matches(e, data)) { id = e.id; name = e.name; expires = e.expiresAt; pinned = e.pinned; duplicate = true; }
             else next.add(e);
         }
         if (!duplicate && next.size() >= LIMIT && next.stream().allMatch(e -> e.pinned))
@@ -84,10 +88,11 @@ public final class HistoryModel {
         List<HistoryEntry> next = new ArrayList<>(old);
         for (int i = 0; i < next.size(); i++) if (next.get(i).id.equals(expected.id)) {
             HistoryEntry current = next.get(i);
-            if (!current.originalText().equals(expected.originalText())) throw new IllegalArgumentException("原记录已更新，请重新打开更换窗口。");
+            if (!current.hasOtp()) throw new IllegalArgumentException("这条账号记录通过服务方获取验证码。");
+            if (!current.authorizationBinding().equals(expected.authorizationBinding()))
+                throw new IllegalArgumentException("原记录已更新，请重新打开更换窗口。");
             try (AccountData original = current.open(); AccountData changed = original.replaceOtp(text)) {
-                for (HistoryEntry other : next) if (!other.id.equals(current.id) && other.account.equals(changed.account) && other.password.equals(changed.password)
-                        && other.secret.equals(changed.secret) && other.kind == changed.kind && other.issuer.equals(changed.issuer) && other.otp.equals(changed.otp))
+                for (HistoryEntry other : next) if (!other.id.equals(current.id) && matches(other, changed))
                     throw new IllegalArgumentException("更换结果与另一条历史记录相同，请直接使用那条记录。");
                 next.set(i, HistoryEntry.fromData(current.id, changed, current.automatic, current.recognizedAt).withName(current.name).withManagement(current.expiresAt, current.pinned));
                 return next;

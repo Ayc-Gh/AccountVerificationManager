@@ -30,6 +30,7 @@ namespace AccountSplit2FA
         public int Period { get; private set; }
         public ulong Counter { get; private set; }
         public bool UsesUri { get; private set; }
+        public bool HasOtp { get { return InputKind != InputKind.AccountOnly; } }
 
         internal HistoryEntry(Guid id, string account, string password, string secret,
             string firstSeparator, string lastSeparator, bool automatic, DateTime recognizedAtUtc,
@@ -74,7 +75,7 @@ namespace AccountSplit2FA
 
         public AccountData Open()
         {
-            byte[] key = Base32.Decode(Secret);
+            byte[] key = HasOtp ? Base32.Decode(Secret) : new byte[0];
             try { return new AccountData(Account, Password, Secret, key, FirstSeparator, LastSeparator,
                 InputKind, OtpKind, Issuer, Algorithm, Digits, Period, Counter, UsesUri); }
             catch { Array.Clear(key, 0, key.Length); throw; }
@@ -171,7 +172,7 @@ namespace AccountSplit2FA
                 if (!duplicate && period != null) expiresAtUtc = period.ExpiresAt(recognizedAt);
                 ValidateExpiry(expiresAtUtc);
                 saved = new HistoryEntry(id, data.Account, data.Password, data.Secret,
-                    data.FirstSeparator, data.LastSeparator, automatic, recognizedAt,
+                    data.FirstSeparator, data.LastSeparator, automatic && data.HasOtp, recognizedAt,
                     data.InputKind, data.OtpKind, data.Issuer, data.Algorithm, data.Digits, data.Period, data.Counter, data.UsesUri, name, expiresAtUtc, pinned);
                 next.Insert(0, saved); next = Ordered(next);
                 if (next.Count > Limit) next.RemoveRange(Limit, next.Count - Limit);
@@ -376,7 +377,8 @@ namespace AccountSplit2FA
                         if (expiryTicks < 0 || expiryTicks > DateTime.MaxValue.Ticks) throw new InvalidDataException("历史到期时间无效。");
                         DateTime? expires = expiryTicks == 0 ? (DateTime?)null : new DateTime(expiryTicks, DateTimeKind.Utc);
                         if (ticks < DateTime.MinValue.Ticks || ticks > DateTime.MaxValue.Ticks ||
-                            (inputKind == InputKind.Record && (account.Length == 0 || password.Length == 0 || first.Length == 0 || last.Length == 0)))
+                            (inputKind == InputKind.Record && (account.Length == 0 || password.Length == 0 || first.Length == 0 || last.Length == 0)) ||
+                            (inputKind == InputKind.AccountOnly && (version < 4 || automatic)))
                             throw new InvalidDataException("历史记录字段无效。");
                         HistoryEntry entry = new HistoryEntry(id, account, password, secret, first, last, automatic, new DateTime(ticks, DateTimeKind.Utc),
                             inputKind, otpKind, issuer, algorithm, digits, period, counter, usesUri, name, expires, pinned);

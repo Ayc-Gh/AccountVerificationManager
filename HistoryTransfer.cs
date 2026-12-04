@@ -81,7 +81,15 @@ namespace AccountSplit2FA
                         Long(writer, entries.Count);
                         foreach (HistoryEntry e in entries) {
                             if (e.IsExpired(DateTime.UtcNow)) throw new FormatException("选中的记录已到期，请刷新后重新选择。");
-                            Text(writer, e.InputKind == InputKind.Record ? "RECORD" : e.InputKind == InputKind.Secret ? "SECRET" : "URI");
+                            string kind;
+                            switch (e.InputKind) {
+                                case InputKind.Record: kind = "RECORD"; break;
+                                case InputKind.Secret: kind = "SECRET"; break;
+                                case InputKind.AuthenticatorUri: kind = "URI"; break;
+                                case InputKind.AccountOnly: kind = "ACCOUNT_ONLY"; break;
+                                default: throw new FormatException("文件记录类型无效。");
+                            }
+                            Text(writer, kind);
                             Text(writer, e.Account); Text(writer, e.Password); using (AccountData data = e.Open()) Text(writer, data.ToUri());
                             Text(writer, e.Name); Text(writer, e.FirstSeparator); Text(writer, e.LastSeparator);
                             Long(writer, (long)(e.RecognizedAtUtc - Epoch).TotalMilliseconds); Long(writer, e.ExpiresAtUtc.HasValue ? (long)(e.ExpiresAtUtc.Value - Epoch).TotalMilliseconds : 0);
@@ -101,13 +109,25 @@ namespace AccountSplit2FA
                     for (int i = 0; i < count; i++) {
                         string kind = Text(reader), account = Text(reader), password = Text(reader), uri = Text(reader), name = Text(reader), first = Text(reader), last = Text(reader);
                         long recognized = Long(reader), expires = Long(reader); bool automatic = reader.ReadBoolean(), pinned = reader.ReadBoolean();
-                        if (recognized < 0 || expires < 0 || (kind != "RECORD" && kind != "SECRET" && kind != "URI")) throw new FormatException("文件记录字段无效。");
+                        if (recognized < 0 || expires < 0) throw new FormatException("文件记录时间无效。");
+                        DateTime savedAt = Epoch.AddMilliseconds(recognized);
+                        DateTime? expiresAt = expires == 0 ? (DateTime?)null : Epoch.AddMilliseconds(expires);
+                        if (kind == "ACCOUNT_ONLY") {
+                            if (uri.Length != 0 || first.Length != 0 || last.Length != 0 || automatic || account != account.Trim())
+                                throw new FormatException("手动添加的账号记录字段不一致。");
+                            using (AccountData data = AccountData.CreateAccountOnly(account, password))
+                                entries.Add(new HistoryEntry(Guid.NewGuid(), data.Account, data.Password, data.Secret, "", "", false,
+                                    savedAt, data.InputKind, data.OtpKind, data.Issuer, data.Algorithm, data.Digits, data.Period,
+                                    data.Counter, data.UsesUri, name, expiresAt, pinned));
+                            continue;
+                        }
+                        if (kind != "RECORD" && kind != "SECRET" && kind != "URI") throw new FormatException("文件记录类型无效。");
                         if (kind == "RECORD" && (account.Length == 0 || password.Length == 0 || first.Length == 0 || last.Length == 0)) throw new FormatException("账号记录字段不完整。");
                         using (AccountData otp = SmartParser.ParseUriComponents(uri, kind == "RECORD" ? account : null)) {
                             InputKind type = kind == "RECORD" ? InputKind.Record : kind == "SECRET" ? InputKind.Secret : InputKind.AuthenticatorUri;
                             if (type != InputKind.Record && (password.Length > 0 || first.Length > 0 || last.Length > 0)) throw new FormatException("文件字段不一致。");
                             if (type == InputKind.Secret && (account.Length > 0 || otp.Issuer.Length > 0 || otp.OtpKind != OtpKind.Totp || otp.Algorithm != "SHA1" || otp.Digits != 6 || otp.Period != 30)) throw new FormatException("独立密钥参数无效。");
-                            entries.Add(new HistoryEntry(Guid.NewGuid(), account, password, otp.Secret, first, last, automatic, Epoch.AddMilliseconds(recognized), type, otp.OtpKind, otp.Issuer, otp.Algorithm, otp.Digits, otp.Period, otp.Counter, type != InputKind.Secret, name, expires == 0 ? (DateTime?)null : Epoch.AddMilliseconds(expires), pinned));
+                            entries.Add(new HistoryEntry(Guid.NewGuid(), account, password, otp.Secret, first, last, automatic, savedAt, type, otp.OtpKind, otp.Issuer, otp.Algorithm, otp.Digits, otp.Period, otp.Counter, type != InputKind.Secret, name, expiresAt, pinned));
                         }
                     }
                     if (reader.BaseStream.Position != reader.BaseStream.Length) throw new FormatException("文件包含多余数据。"); return entries;

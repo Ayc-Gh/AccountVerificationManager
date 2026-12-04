@@ -1,0 +1,6 @@
+<resources>
+    <style name="AppTheme" parent="@style/AccountThemeBase">
+        <item name="android:navigationBarColor">@color/app_chrome_background</item>
+        <item name="android:windowLightNavigationBar">@bool/app_use_dark_navigation_icons</item>
+    </style>
+</resources>

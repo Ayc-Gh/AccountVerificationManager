@@ -6,7 +6,7 @@ using System.Text;
 
 namespace AccountSplit2FA
 {
-    public enum InputKind { Record = 0, Secret = 1, AuthenticatorUri = 2 }
+    public enum InputKind { Record = 0, Secret = 1, AuthenticatorUri = 2, AccountOnly = 3 }
     public enum OtpKind { Totp = 0, Hotp = 1 }
 
     // Fixed elapsed durations shared with Android: day = 24 h, week = 7 d, month = 30 d.
@@ -38,6 +38,8 @@ namespace AccountSplit2FA
 
     public sealed class AccountData : IDisposable
     {
+        internal const int MaxAccountFieldLength = 32768;
+        private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
         public string Account { get; private set; }
         public string Password { get; private set; }
         public string Secret { get; private set; }
@@ -51,6 +53,7 @@ namespace AccountSplit2FA
         public int Period { get; private set; }
         public ulong Counter { get; private set; }
         public bool UsesUri { get; private set; }
+        public bool HasOtp { get { return InputKind != InputKind.AccountOnly; } }
         private byte[] key;
 
         public AccountData(string account, string password, string secret, byte[] keyBytes,
@@ -64,25 +67,55 @@ namespace AccountSplit2FA
         {
             if (!Enum.IsDefined(typeof(InputKind), inputKind) || !Enum.IsDefined(typeof(OtpKind), otpKind))
                 throw new FormatException("无法识别的认证类型。");
-            if (algorithm != "SHA1" && algorithm != "SHA256" && algorithm != "SHA512")
-                throw new FormatException("算法仅支持 SHA1、SHA256、SHA512。");
-            if (digits != 6 && digits != 8) throw new FormatException("验证码位数仅支持 6 位或 8 位。");
-            if (period <= 0) throw new FormatException("刷新周期必须是正整数秒。");
+            if (inputKind == InputKind.AccountOnly) {
+                ValidateManualCredentials(account, password);
+                if (account != account.Trim() || secret != "" || firstSeparator != "" || lastSeparator != "" ||
+                    issuer != "" || algorithm != "" || keyBytes == null || keyBytes.Length != 0 ||
+                    usesUri || otpKind != OtpKind.Totp || digits != 0 || period != 0 || counter != 0)
+                    throw new FormatException("手动添加的账号记录字段不一致。");
+            } else {
+                if (algorithm != "SHA1" && algorithm != "SHA256" && algorithm != "SHA512")
+                    throw new FormatException("算法仅支持 SHA1、SHA256、SHA512。");
+                if (digits != 6 && digits != 8) throw new FormatException("验证码位数仅支持 6 位或 8 位。");
+                if (period <= 0) throw new FormatException("刷新周期必须是正整数秒。");
+            }
             Account = account; Password = password; Secret = secret; key = keyBytes;
             FirstSeparator = firstSeparator; LastSeparator = lastSeparator;
             InputKind = inputKind; OtpKind = otpKind; Issuer = issuer; Algorithm = algorithm;
             Digits = digits; Period = period; Counter = counter; UsesUri = usesUri;
         }
 
+        public static AccountData CreateAccountOnly(string account, string password)
+        {
+            return new AccountData((account ?? "").Trim(), password, "", new byte[0], "", "",
+                InputKind.AccountOnly, OtpKind.Totp, "", "", 0, 0, 0, false);
+        }
+
+        private static void ValidateManualCredentials(string account, string password)
+        {
+            if (String.IsNullOrEmpty(account)) throw new FormatException("请输入账号。");
+            if (password == null) throw new FormatException("账号记录字段不完整。");
+            if (account.Length > MaxAccountFieldLength || password.Length > MaxAccountFieldLength)
+                throw new FormatException("账号或密码过长。");
+            foreach (char character in account)
+                if (Char.IsControl(character)) throw new FormatException("账号不能包含控制字符。");
+            if (password.IndexOf('\r') >= 0 || password.IndexOf('\n') >= 0 || password.IndexOf('\0') >= 0)
+                throw new FormatException("密码不能包含换行或空字符。");
+            try { StrictUtf8.GetByteCount(account); StrictUtf8.GetByteCount(password); }
+            catch (EncoderFallbackException) { throw new FormatException("账号或密码包含无效字符。"); }
+        }
+
         public string Code(long unixSeconds)
         {
             if (key == null) throw new ObjectDisposedException("AccountData");
+            if (!HasOtp) return "";
             return OtpKind == OtpKind.Hotp ? Totp.GenerateCounter(key, Counter, Digits, Algorithm) :
                 Totp.Generate(key, unixSeconds, Digits, Period, Algorithm);
         }
 
         public AccountData ReplaceOtp(string replacement)
         {
+            if (!HasOtp) throw new FormatException("这条账号记录通过服务方获取验证码。");
             using (AccountData incoming = SmartParser.Parse(replacement)) {
                 if (incoming.InputKind == InputKind.Record) throw new FormatException("请只粘贴新 2FA 密钥或 Authenticator URI。");
                 bool uri = incoming.InputKind == InputKind.AuthenticatorUri;
@@ -98,6 +131,7 @@ namespace AccountSplit2FA
 
         public string OriginalText()
         {
+            if (!HasOtp) return "";
             if (InputKind == InputKind.Secret) return Secret;
             string otp = UsesUri ? ToUri() : Secret;
             return InputKind == InputKind.Record ? Account + FirstSeparator + Password + LastSeparator + otp : otp;
@@ -105,6 +139,7 @@ namespace AccountSplit2FA
 
         public string ToUri()
         {
+            if (!HasOtp) return "";
             // The outer record already carries its account. Keep characters that would
             // be mistaken for a label divider or rejected by other authenticators out of the inner URI.
             string labelAccount = InputKind == InputKind.Record && HasLabelSeparatorOrControl(Account) ? "" : Account;
@@ -140,6 +175,7 @@ namespace AccountSplit2FA
 
         public string CopyText(long unixSeconds, bool includeSecret)
         {
+            if (!HasOtp) return Password.Length == 0 ? "账号：" + Account : "账号：" + Account + "\r\n密码：" + Password;
             StringBuilder text = new StringBuilder();
             if (Account.Length > 0) text.Append("账号：").Append(Account).Append("\r\n");
             if (Password.Length > 0) text.Append("密码：").Append(Password).Append("\r\n");

@@ -110,6 +110,7 @@ public final class AuthenticatorUri {
     }
 
     public static String format(AccountData data) {
+        if (!data.hasOtp()) throw new IllegalArgumentException("记录没有 Authenticator URI。");
         String account = data.kind == AccountData.Kind.RECORD && unsafeLabelAccount(data.account) ? "" : data.account;
         String label = data.issuer.isEmpty() ? account : data.issuer + ":" + account;
         return "otpauth://totp/" + encode(label) + "?secret=" + data.secret

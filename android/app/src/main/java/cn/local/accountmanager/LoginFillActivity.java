@@ -25,10 +25,10 @@ public final class LoginFillActivity extends Activity {
                     ||!LoginAutofillService.trusted(this,source.getActivityComponent().getPackageName())){finish();return;}
             ArrayList<AutofillId> ids=getIntent().getParcelableArrayListExtra("ids");ArrayList<String> roles=getIntent().getStringArrayListExtra("roles");
             if(ids==null||roles==null||ids.size()!=roles.size()||ids.isEmpty()||ids.size()>30){finish();return;}
-            LoginAutofillService.Fields fields=LoginAutofillService.fields(source,flow.login.provider,entry.otp.digits);
+            LoginAutofillService.Fields fields=LoginAutofillService.fieldsForRecord(source,flow.login.provider,entry);
             if(!fields.ids().equals(ids)||!fields.roles().equals(roles)||flow.current()==null){finish();return;}
             RemoteViews presentation=new RemoteViews(getPackageName(),android.R.layout.simple_list_item_1);presentation.setTextViewText(android.R.id.text1,"已选择的历史账号");Dataset.Builder result=new Dataset.Builder(presentation);
-            String code=entry.currentCode(System.currentTimeMillis()/1000);
+            String code=entry.hasOtp()?entry.currentCode(System.currentTimeMillis()/1000):"";
             for(int i=0;i<ids.size();i++){String role=roles.get(i);String value=switch(role){case "account"->entry.account;case "password"->entry.password;case "otp"->code;default->"";};if(role.matches("otp:[0-7]")){int index=role.charAt(4)-'0';if(index<code.length())value=code.substring(index,index+1);}if(!value.isEmpty())result.setValue(ids.get(i),AutofillValue.forText(value));}
             setResult(RESULT_OK,oneTimeResult(result.build()));
         }catch(Exception ignored){/* A stale or malformed autofill request reveals no credentials. */}

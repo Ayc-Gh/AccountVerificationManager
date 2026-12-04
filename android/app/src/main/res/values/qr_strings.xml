@@ -1,4 +1,5 @@
 <resources>
+    <string name="qr_import_title">导入 2FA 二维码</string>
     <string name="qr_import_opening">正在打开图片…</string>
     <string name="qr_import_cancel">取消</string>
     <string name="qr_import_photo_hint">请拍摄清晰的 2FA 二维码，完成后确认照片。</string>

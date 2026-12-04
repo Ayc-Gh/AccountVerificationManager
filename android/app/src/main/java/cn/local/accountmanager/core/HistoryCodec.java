@@ -16,8 +16,10 @@ public final class HistoryCodec {
                 writeText(out, e.id); writeText(out, e.account); writeText(out, e.password); writeText(out, e.secret);
                 writeText(out, e.firstSeparator); writeText(out, e.lastSeparator);
                 out.writeBoolean(e.automatic); out.writeLong(e.recognizedAt);
-                writeText(out, e.kind.name()); writeText(out, e.issuer); writeText(out, e.otp.algorithm);
-                out.writeInt(e.otp.digits); out.writeInt(e.otp.period);
+                writeText(out, e.kind.name()); writeText(out, e.issuer);
+                writeText(out, e.hasOtp() ? e.otp.algorithm : "");
+                out.writeInt(e.hasOtp() ? e.otp.digits : 0);
+                out.writeInt(e.hasOtp() ? e.otp.period : 0);
                 writeText(out, e.name); out.writeLong(e.expiresAt); out.writeBoolean(e.pinned);
             }
         }
@@ -42,7 +44,18 @@ public final class HistoryCodec {
                     throw new IOException("历史记录字段无效。");
                 AccountData.Kind kind = version == 1 ? AccountData.Kind.RECORD : AccountData.Kind.valueOf(readText(in));
                 String issuer = version == 1 ? "" : readText(in);
-                OtpParameters otp = version == 1 ? OtpParameters.DEFAULT : new OtpParameters(readText(in), in.readInt(), in.readInt());
+                OtpParameters otp = OtpParameters.DEFAULT;
+                if (version > 1) {
+                    String algorithm = readText(in);
+                    int digits = in.readInt(), period = in.readInt();
+                    if (kind == AccountData.Kind.ACCOUNT_ONLY) {
+                        if (version < 4 || automatic || !algorithm.isEmpty() || digits != 0 || period != 0)
+                            throw new IOException("手动新增的账号记录字段无效。");
+                        otp = null;
+                    } else {
+                        otp = new OtpParameters(algorithm, digits, period);
+                    }
+                }
                 String name = version >= 3 ? readText(in) : "";
                 long expires = version >= 4 ? in.readLong() : 0;
                 boolean pinned = version >= 4 && in.readBoolean();
@@ -63,6 +76,6 @@ public final class HistoryCodec {
         int size = in.readInt();
         if (size < 0 || size > 131072 || size > in.available()) throw new IOException("历史记录字段长度无效。");
         byte[] b = new byte[size]; in.readFully(b);
-        return new String(b, StandardCharsets.UTF_8);
+        return StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(b)).toString();
     }
 }

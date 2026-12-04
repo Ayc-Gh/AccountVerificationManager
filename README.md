@@ -1,25 +1,45 @@
 # 账号验证管家
 
-离线拆分账号、密码和 2FA 密钥，显示实时验证码，支持一键复制和最近十条加密历史。Windows 桌面版和 Android 手机版的当前正式版本为 **1.10.2**，修复账号记录解析、加密历史导入导出和登录填充问题。
+离线拆分账号、密码和 2FA 密钥，显示实时验证码，支持复制和加密保存。Windows 和 Android 的当前版本为 **1.10.3**，新增手动添加账号及 ChatGPT / Codex 账号、工作空间和用量详情。[1.10.3 发布说明](docs/v1.10.3发布说明.md)
 
 Windows 源码在仓库根目录，Android 源码在 `android/`。可通过 `./verify.ps1` 验证两端，开发时可加 `-Qa` 构建独立的 Android 测试包。Android 工具链配置见 `local-build.example.psd1`。[项目接手与两端差异](docs/项目接手.md)
 
-**Android 旧版用户请先备份，包括 1.10.1。** 1.10.2 启用新的发布签名，需要卸载旧版后安装。请在旧版历史管理中勾选所有要保留的记录，导出为密码加密的 `.avmx`，保存到下载目录等卸载后仍可访问的位置。确认能用备份密码打开文件，再卸载旧版、安装新版并导入。卸载会删除本机历史。[完整迁移步骤与证书指纹](docs/v1.10.2发布说明.md#android-安装与升级)
+**Android 1.10.2 可覆盖升级。1.10.1 或更早版本须先备份。** 1.10.3 沿用 1.10.2 的发布证书。使用更早版本时，请先导出密码加密的 `.avmx`，确认备份可读，然后卸载旧版、安装 1.10.3 并导入。卸载会删除本机历史。包含手动添加账号的备份需要 1.10.3 或更高版本。[完整迁移步骤与证书指纹](docs/v1.10.3发布说明.md#android-安装与升级)
 
 | 平台 | 下载 | 文档 |
 | --- | --- | --- |
-| Windows 10 / 11 | [Windows v1.10.2 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.2/AccountVerificationManager-v1.10.2-win-portable.zip) | [Windows 使用说明](使用说明.txt) |
-| Android 8.0+ | [Android v1.10.2 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.2/AccountVerificationManager-android-v1.10.2.apk) | [Android 构建与使用说明](android/README.md) |
+| Windows 10 / 11 | [Windows v1.10.3 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.3/AccountVerificationManager-v1.10.3-win-portable.zip) | [Windows 使用说明](使用说明.txt) |
+| Android 8.0+ | [Android v1.10.3 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.3/AccountVerificationManager-android-v1.10.3.apk) | [Android 构建与使用说明](android/README.md) |
+
+## 账号信息与用量
+
+在两端打开“账号管理”，点击“添加账号”即可加密保存账号，密码可留空。需要二次验证时，在官方登录页面按提示从邮箱、短信或外部身份验证器取得验证码后填写。保存了 2FA 密钥的记录可在应用内生成验证码。手动添加的记录可通过加密 `.avmx` 在 1.10.3 或更高版本的两端互导。
+
+在“账号信息与登录”中选择“官方网页登录”或“自动填充”。打开 OpenAI 官方网页后，可按页面提供的选项选择邮箱、Google 或手机号。应用会核对授权身份是否与所选记录一致。自动填充用于已保存密码的账号。
+
+使用 Google 登录的账号可只保存服务方的登录邮箱。ChatGPT 手机号记录可只保存含国际区号的号码，密码可以留空。手机号记录需要授权返回匹配的已验证号码。若授权只返回邮箱，可先在 ChatGPT 绑定并验证邮箱，再使用对应的邮箱记录完成登录。
+
+在 Windows 的账号记录卡片上点击“账号信息与登录”。Android 用户可从该记录的“管理”菜单打开同名入口。完成官方网页授权后，可查看当前授权账号或工作区的套餐类型、套餐到期日期、5 小时和一周的剩余用量及重置倒计时，以及可用的用量重置卡。需要最新用量时点击“刷新”。套餐到期日期和两个用量窗口由服务端分别提供。
+
+账号信息页显示当前授权工作空间的名称、可复制的 ID、访问状态、本人角色和已分配席位。角色或席位缺失时，应用可按授权邮箱查询本人。Windows 的“查看成员”及 Android 的“查看成员与席位”可在应用内按页显示有权限读取的成员、角色和席位。订阅区显示服务端提供的开始和到期日期、工作空间权益到期、计费周期、自动续费、下次续订、欠费状态和宽限期。Codex 区域分别显示额外额度和重置卡，受限时可查看服务端返回的原因。
+
+工作空间订阅开始日期对应当前订阅周期。工作空间所有者可按服务端权限在应用内查看近期发票的日期、金额和状态。缺失或受权限限制的字段会显示对应的状态。应用内查询使用当前应用授权。带有浏览器登录标识的备用入口使用浏览器自己的会话。
+
+ChatGPT / OpenAI（Codex）登录在关闭窗口后继续保存在本机。再次打开同一条历史记录可恢复会话，令牌到期时可按需刷新。点击账号信息中的“退出登录”清除此记录在本机保存的登录。服务端撤销或刷新授权到期后需要重新授权。登录密文独立于加密历史和 `.avmx` 备份。
+
+两个用量窗口都显示剩余百分比和进度条。剩余 50% 及以上为绿，25% 至低于 50% 为黄，低于 25% 为红。用量未知时显示中性轨道和文字提示。
+
+“使用重置卡”会向官方服务提交一次使用请求。服务端未确认有可用重置卡时，按钮显示为灰色。应用会在操作后重新查询当前用量与卡数。CPA 与 sub2api 文件可在登录成功并核对邮箱后按需导出。[OpenAI Codex 用量及重置卡](https://github.com/openai/codex/blob/8e5955ebab2f6a9d8a7d531cd2791d478d44b5ac/codex-rs/backend-client/src/client/rate_limit_resets.rs) · [sub2api 订阅信息](https://github.com/Wei-Shaw/sub2api/blob/874e1b337a0d3b2c9c476454909cec1df119e8a7/backend/internal/service/openai_privacy_service.go#L225)
 
 ## v1.10.2 修复
 
-- 两端修复了账号记录末项为完整 `otpauth://` 链接时的分隔识别，并补充加密备份的字段与到期校验。Claude 的 sub2api 导出采用上游账户格式。
+- 两端修复了账号记录末项为完整 `otpauth://` 链接时的分隔识别，并补充加密备份的字段与到期校验。
 - Windows 防止复制或导出已失效的历史记录，复制凭据时请求系统排除剪贴板历史和云同步。
 - Android 改进加密文件导入导出的旋转恢复和失败反馈。登录自动填充使用 Android 12 及以上的一次性系统数据集，Android 8 至 11 可使用官方网页手动登录。[完整更新与验证范围](docs/v1.10.2发布说明.md)
 
-## v1.10.0 登录与 CPA / sub2api
+## OpenAI 登录与 CPA / sub2api
 
-从历史管理选择“登录并生成 CPA / sub2api”，支持 ChatGPT / OpenAI（Codex）与 Claude / Anthropic，提供历史账号自动填充、官方网页手动登录两种模式。登录结果仅在内存暂存，成功后分别生成 CPA 或 sub2api JSON。JSON 含登录令牌；原有 `.avmx` 加密历史备份功能不变。
+在账号管理中打开“账号信息与登录”，按需完成 ChatGPT / OpenAI（Codex）授权。登录成功并核对邮箱后，可分别生成 CPA 或 sub2api JSON。JSON 含登录令牌。包含本机账号记录的加密备份使用 `.avmx`。
 
 Windows 使用专用 Edge / Chrome 窗口填写。Android 使用系统自动填充建议，当前版本需 Android 12 及以上并启用服务。邮箱验证码、人机验证与授权在官方网页完成。解析与 2FA 仍离线运行，登录按需连接官方服务。1.10.0 的 Windows OpenAI 真实登录与两种文件保存已通过。[1.10.0 使用与验证记录](docs/v1.10.0登录与文件生成.md)
 
@@ -79,7 +99,7 @@ Android 已恢复防截图、录屏与最近任务预览保护，复制内容标
 
 Android 原生应用位于 [`android/`](android/)，支持 Android 8.0 及以上，无需 Root。解析和验证码离线运行，官方网页登录按需联网。一次性系统自动填充需 Android 12 及以上，Android 8 至 11 可使用手动网页登录。应用支持更换 2FA、历史命名、拍照与上传二维码图片，并智能识别账号记录、纯 2FA 密钥和 Authenticator URI。URI 支持 SHA1/SHA256/SHA512、6/8 位及自定义周期。最近十条历史记录使用 Android Keystore 与 AES-256-GCM 在本机加密保存。
 
-- [Android v1.10.2 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.2/AccountVerificationManager-android-v1.10.2.apk) · [Android 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/android-v1.10.2)
+- [Android v1.10.3 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.3/AccountVerificationManager-android-v1.10.3.apk) · [Android 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/android-v1.10.3)
 - [Android 项目说明](android/README.md) · [功能对应](android/docs/项目理解与功能对应.md) · [验证报告](android/docs/验证报告.md)
 - 1.10.0 验证：64 项单元测试、164 项真机回归检查通过，发布版 Lint 无错误。Windows 4,409 项检查与 OpenAI 真实登录、双格式导出通过；详情见 [登录与文件生成](docs/v1.10.0登录与文件生成.md)。
 - 本机 DPAPI 密文不能直接复制到 Android；1.9.0 可通过密码加密导出文件互导 TOTP 记录。卸载会删除手机本地历史。
@@ -90,15 +110,15 @@ Android 原生应用位于 [`android/`](android/)，支持 Android 8.0 及以上
 
 ## Windows 桌面版
 
-Windows v1.10.2 的智能解析功能与构建说明。
+Windows v1.10.3 的智能解析功能与构建说明。
 
 一个在 Windows 本机运行的账号信息整理与 2FA 智能解析工具。自动识别整条账号记录、纯 Base32 密钥和 Authenticator URI（`otpauth://`），生成对应的验证码并分项复制。
 
-[Windows v1.10.2 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.2/AccountVerificationManager-v1.10.2-win-portable.zip) · [详细使用说明](./使用说明.txt)
+[Windows v1.10.3 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.3/AccountVerificationManager-v1.10.3-win-portable.zip) · [详细使用说明](./使用说明.txt)
 
 ## 使用
 
-1. 从 [Windows v1.10.2 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/v1.10.2) 下载便携压缩包并解压。
+1. 从 [Windows v1.10.3 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/v1.10.3) 下载便携压缩包并解压。
 2. 解压，双击 **账号验证管家.exe**，无需安装或管理员权限。
 3. 粘贴账号记录、纯密钥或 URI，点击 **识别并生成**；也可以点击 **粘贴并解析**，或按 `Ctrl+Enter`。
 4. 点击字段旁的复制按钮，复制账号、密码、密钥或当前验证码。
@@ -124,8 +144,8 @@ otpauth://totp/Example:demo%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJ
 - **可变 TOTP 参数**：支持 SHA1、SHA256、SHA512，6/8 位数字与 URI 指定的正整数刷新周期；复制时按当前时间重新计算。
 - **HOTP 计数器**：显示 URI 中指定计数器对应的验证码，只有点击 **下一个** 才会加一并加密保存，复制不递增计数器。
 - **历史命名**：每条记录支持“命名 / 改名”，最多 40 个字符，留空可恢复默认名称。
-- **最近 10 条历史**：成功识别后自动保存，完全相同的记录会置顶，重启后仍可查看。
-- **历史快捷复制**：每条记录均可单独复制账号、密码、当前验证码，或复制整组三项。
+- **账号管理**：解析成功或手动添加后保存，最多 10 条，置顶记录优先保留。重复解析保留原来的名称、期限和置顶状态。
+- **记录快捷复制**：按实际提供的账号、密码及验证码显示复制操作，支持整组复制。
 - **恢复历史记录**：点击账号名称或时间，恢复登录信息及解析模式。
 - **本地加密**：历史记录使用 Windows 当前用户的 DPAPI 加密。解析与验证码离线运行，登录按需联网。
 - **紧凑界面**：自动与手动模式切换、密码显示控制、验证码卡片、复制成功反馈及同窗口切换的历史页。
@@ -156,7 +176,7 @@ TOTP 需要电脑时间准确。本版本支持二维码图片，不支持 `otpa
 
 记录保存已提供的账号、密码、2FA 密钥、识别时间、输入类型及验证码参数，不保存验证码。通常只能在同一设备、同一 Windows 用户账户下解密，不作为跨设备备份格式。兼容 v1.4 的加密历史，保存时自动升级格式。
 
-**清空内容**仅清除当前窗口的输入和结果；历史面板中的 **清空历史记录** 经确认后清除历史和已恢复的当前记录。若文件损坏或无法解密，应用会保留原文件并提示。
+**清空内容**仅清除当前窗口的输入和结果。账号管理中的 **清空已保存记录** 经确认后清除记录和已打开的当前记录。若文件损坏或无法解密，应用会保留原文件并提示。
 
 复制操作会写入 Windows 剪贴板，受系统剪贴板历史和同步设置影响。
 

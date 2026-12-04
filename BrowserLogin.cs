@@ -54,7 +54,7 @@ namespace AccountSplit2FA
         private static string BrowserPath() {
             string[] roots = { Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) };
             foreach (string root in roots) foreach (string relative in new string[] { "Microsoft\\Edge\\Application\\msedge.exe", "Google\\Chrome\\Application\\chrome.exe" }) { string p = Path.Combine(root, relative); if (File.Exists(p)) return p; }
-            throw new FormatException("自动填充需要已安装的 Edge 或 Chrome。也可以选择官方网页手动登录。");
+            throw new FormatException("自动填充需要已安装的 Edge 或 Chrome。也可以选择官方网页登录。");
         }
         private static string ReadLocal(string address) {
             HttpWebRequest request = (HttpWebRequest)WebRequest.Create(address); request.Proxy = null; request.Timeout = request.ReadWriteTimeout = 2000;
@@ -66,7 +66,7 @@ namespace AccountSplit2FA
             string portFile = Path.Combine(profile, "DevToolsActivePort");
             for (int i = 0; i < 100 && !File.Exists(portFile); i++) await Task.Delay(150, stop.Token);
             stop.Token.ThrowIfCancellationRequested();
-            if (!File.Exists(portFile)) throw new FormatException("无法连接专用浏览器，请关闭此窗口后重试或选择手动登录。");
+            if (!File.Exists(portFile)) throw new FormatException("无法连接专用浏览器，请关闭此窗口后重试或选择官方网页登录。");
             int port; if (!Int32.TryParse(File.ReadAllLines(portFile)[0], out port) || port < 1 || port > 65535) throw new FormatException("浏览器端口无效。");
             string root = "http://127.0.0.1:" + port;
             browserEndpoint = OAuthLogin.Str(OAuthLogin.Json().DeserializeObject(ReadLocal(root + "/json/version")) as Dictionary<string, object>, "webSocketDebuggerUrl");
@@ -76,7 +76,7 @@ namespace AccountSplit2FA
             Uri endpoint; if (!Uri.TryCreate(target, UriKind.Absolute, out endpoint) || endpoint.Scheme != "ws" || endpoint.Host != "127.0.0.1" || endpoint.Port != port) throw new FormatException("无法连接专用浏览器页面。");
             socket = new ClientWebSocket(); socket.Options.Proxy = null; await socket.ConnectAsync(endpoint, stop.Token);
             await Command("Page.navigate", new Dictionary<string, object> { {"url", login.AuthorizationUrl} });
-            notice("已打开专用浏览器，账号、密码和验证器 2FA 会自动填入；请在网页点击继续并确认授权。");
+            notice("已打开专用浏览器。将填写已保存的账号、密码及可用的验证器验证码。请在网页完成其余验证与授权。");
             while (!stop.IsCancellationRequested && DateTime.UtcNow < login.Deadline) {
                 HistoryEntry entry = current(); if (entry == null || entry.IsExpired(DateTime.UtcNow)) throw new FormatException("历史记录已到期、被删除或更换，登录已停止。");
                 Dictionary<string, object> result = await Command("Runtime.evaluate", new Dictionary<string, object> { {"expression", "location.href"}, {"returnByValue", true} });
@@ -85,29 +85,31 @@ namespace AccountSplit2FA
                     if (!login.IsDenial(url)) login.ValidateCallback(url);
                     callback(url); return;
                 }
-                Uri uri; if (Uri.TryCreate(url, UriKind.Absolute, out uri) && OAuthLogin.AllowsFill(login.Provider, uri)) {
-                    string code = ""; if (entry.OtpKind == OtpKind.Totp) using (AccountData data = entry.Open()) code = data.Code((long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds);
-                    await Command("Runtime.evaluate", new Dictionary<string, object> { {"expression", FillScript(login.Provider, entry.Account, entry.Password, code)}, {"returnByValue", true} });
+                Uri uri; if (Uri.TryCreate(url, UriKind.Absolute, out uri) && OAuthLogin.AllowsFill(uri)) {
+                    string code = "";
+                    if (entry.HasOtp && entry.OtpKind == OtpKind.Totp) code = entry.CurrentCode(Totp.UnixNow());
+                    await Command("Runtime.evaluate", new Dictionary<string, object> { {"expression", FillScript(entry.Account, entry.Password, code)}, {"returnByValue", true} });
                 }
                 await Task.Delay(750, stop.Token);
             }
             stop.Token.ThrowIfCancellationRequested(); throw new FormatException("登录已超时，请重新开始。");
         }
-        internal static string FillScript(LoginProvider provider, string account, string password, string otp) {
-            string hosts = provider == LoginProvider.OpenAI ? "['auth.openai.com']" : "['claude.ai','platform.claude.com','console.anthropic.com']";
+        internal static string FillScript(string account, string password, string otp) {
             return @"(()=>{
                 'use strict';
-                if(window!==top||location.protocol!=='https:'||location.port&&location.port!=='443'||!" + hosts + @".includes(location.hostname))return false;
+                if(window!==top||location.protocol!=='https:'||location.port&&location.port!=='443'||location.hostname!=='auth.openai.com')return false;
                 const values=" + OAuthLogin.Json().Serialize(new string[] { account, password, otp }) + @";
                 const text=(document.body?.innerText||'').toLowerCase();
-                const totp=/authenticator|authentication app|身份验证器|身份验证应用|验证器/.test(text)&&!/email.{0,30}code|code.{0,30}email|邮箱验证码|邮件验证码/.test(text);
+                const externalChallenge=/(?:email|sms|text message|邮箱|邮件|短信).{0,30}(?:code|验证码)|(?:code|验证码).{0,30}(?:email|sms|text message|邮箱|邮件|短信)/.test(text);
+                const totp=values[2].length>0&&/authenticator|authentication app|身份验证器|身份验证应用|验证器/.test(text)&&!externalChallenge;
                 const inputs=[...document.querySelectorAll('input')].filter(e=>!e.disabled&&!e.readOnly&&e.getClientRects().length);
-                const otpInputs=inputs.filter(e=>/\bone-time-code\b/i.test(e.autocomplete)||/totp|otp|code/i.test(e.name+' '+e.id)||e.maxLength===1);
+                const externalField=e=>/(?:email|sms)[_-]?(?:otp|code|verification)/i.test(e.name+' '+e.id);
+                const otpInputs=inputs.filter(e=>/\bone-time-code\b/i.test(e.autocomplete)||/totp|otp|code/i.test(e.name+' '+e.id)||externalField(e)||e.maxLength===1);
                 const split=totp&&otpInputs.length===values[2].length&&otpInputs.every(e=>e.maxLength===1);
                 for(const e of inputs){
                     const a=(e.autocomplete||'').toLowerCase(),n=(e.name+' '+e.id).toLowerCase();let v='';
                     const isOtp=otpInputs.includes(e);
-                    if(isOtp)v=totp?(split?values[2][otpInputs.indexOf(e)]:e.maxLength===1?'':values[2]):'';
+                    if(isOtp)v=totp&&!externalField(e)?(split?values[2][otpInputs.indexOf(e)]:e.maxLength===1?'':values[2]):'';
                     else if(e.type==='password'&&!/new-password/.test(a))v=values[1];
                     else if(e.type==='email'||a==='username'||a==='email'||/^(email|username|identifier)$/.test(e.name))v=values[0];
                     if(!v||e.value&&(!isOtp||e.dataset.avmOtpValue!==e.value))continue;

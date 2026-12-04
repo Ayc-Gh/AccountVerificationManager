@@ -1,0 +1,5 @@
+<resources>
+    <color name="app_chrome_background">#141C18</color>
+    <color name="app_chrome_accent">#ABCEB2</color>
+    <bool name="app_use_dark_navigation_icons">false</bool>
+</resources>

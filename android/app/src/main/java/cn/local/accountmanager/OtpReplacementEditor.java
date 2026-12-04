@@ -3,9 +3,11 @@ package cn.local.accountmanager;
 import android.app.*;
 import android.content.*;
 import android.content.ClipboardManager;
-import android.graphics.Color;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
 import android.os.*;
 import android.text.*;
+import android.util.TypedValue;
 import android.view.*;
 import android.widget.*;
 import java.util.function.Consumer;
@@ -26,6 +28,7 @@ public final class OtpReplacementEditor {
     }
     final AlertDialog dialog;
     private final Activity activity;
+    private final AppPalette palette;
     private final HistoryRepository history;
     private final Draft draft;
     private final AccountData original;
@@ -41,35 +44,54 @@ public final class OtpReplacementEditor {
 
     public OtpReplacementEditor(Activity activity, Draft draft, HistoryRepository history, Consumer<String> qr, Runnable updated) {
         this.history = history; this.activity = activity; this.draft = draft; original = draft.expected.open();
+        palette = AppPalette.from(activity);
         LinearLayout content = new LinearLayout(activity); content.setOrientation(LinearLayout.VERTICAL); content.setPadding(dp(24), dp(8), dp(24), dp(12));
-        TextView identity = text(draft.expected.displayName(), 15); identity.setMaxLines(2); content.addView(identity);
-        content.addView(text("保留账号、密码、名称和列表位置", 12));
-        Button oldCopy = new Button(activity); oldCopy.setId(R.id.replace_otp_old_copy); oldCopy.setText("复制旧验证码"); oldCopy.setOnClickListener(v -> copy(original.code(Totp.now()))); content.addView(oldCopy);
+        LinearLayout account = panel(palette.surface, true);
+        TextView current = text("当前记录", 12); current.setTextColor(palette.muted); account.addView(current);
+        TextView identity = text(draft.expected.displayName(), 15);
+        identity.setTypeface(null, Typeface.BOLD); identity.setMaxLines(2); account.addView(identity);
+        TextView retained = text("保留账号、密码、名称和列表位置", 12);
+        retained.setTextColor(palette.muted); account.addView(retained);
+        Button oldCopy = action("复制旧验证码"); oldCopy.setId(R.id.replace_otp_old_copy);
+        oldCopy.setOnClickListener(v -> copy(original.code(Totp.now()))); account.addView(oldCopy, new LinearLayout.LayoutParams(-1, -2));
+        appendPanel(content, account, 0);
         input = new EditText(activity); input.setId(R.id.replace_otp_input); input.setHint("新 Base32 密钥或 otpauth:// URI"); input.setText(draft.text);
         input.setMinLines(2); input.setMaxLines(4); input.setTextSize(14); input.setSaveEnabled(false); input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING); input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(AccountParser.MAX_INPUT)}); content.addView(input);
-        Button paste = new Button(activity); paste.setId(R.id.replace_otp_paste); paste.setText("粘贴新密钥"); paste.setOnClickListener(v -> {
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING); input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(AccountParser.MAX_INPUT)});
+        TransferDialogs.styleField(input, palette); appendPanel(content, input, 12);
+        Button paste = action("粘贴新密钥"); paste.setId(R.id.replace_otp_paste); paste.setOnClickListener(v -> {
             if (draft.saving) return;
             try { ClipData clip = activity.getSystemService(ClipboardManager.class).getPrimaryClip();
                 if (clip == null || clip.getItemCount() == 0 || clip.getItemAt(0).getText() == null) error("剪贴板中没有文本。");
                 else if (clip.getItemAt(0).getText().length() > AccountParser.MAX_INPUT) error("内容过长，请只粘贴一个新密钥或 URI。");
                 else input.setText(clip.getItemAt(0).getText());
             } catch (SecurityException error) { error("剪贴板暂时不可用，请手动粘贴。"); }
-        }); content.addView(paste);
+        }); appendPanel(content, paste, 4);
         LinearLayout images = new LinearLayout(activity);
         for (String mode : new String[]{QrImportActivity.PHOTO, QrImportActivity.UPLOAD}) {
-            Button button = new Button(activity); button.setText(mode.equals(QrImportActivity.PHOTO) ? "拍照二维码" : "上传二维码");
+            Button button = action(mode.equals(QrImportActivity.PHOTO) ? "拍照二维码" : "上传二维码");
             button.setId(mode.equals(QrImportActivity.PHOTO) ? R.id.replace_otp_photo : R.id.replace_otp_upload);
-            button.setOnClickListener(v -> { if (!draft.saving) qr.accept(mode); }); images.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+            button.setOnClickListener(v -> { if (!draft.saving) qr.accept(mode); });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+            if (mode.equals(QrImportActivity.PHOTO)) params.setMarginEnd(dp(6));
+            images.addView(button, params);
         } content.addView(images);
-        parameters = text("", 12); content.addView(parameters);
-        code = text("--- ---", 30); code.setId(R.id.replace_otp_code); code.setGravity(Gravity.CENTER); content.addView(code);
-        copyNew = new Button(activity); copyNew.setText("复制新验证码"); copyNew.setId(R.id.replace_otp_copy); copyNew.setOnClickListener(v -> { if (preview != null) copy(preview.code(Totp.now())); }); content.addView(copyNew);
-        feedback = text("", 12); normalColor = feedback.getCurrentTextColor(); content.addView(feedback);
-        content.addView(text("确认服务端换绑成功后，再替换本机记录。", 12));
+        LinearLayout previewCard = panel(palette.tint, false);
+        parameters = text("", 12); parameters.setTextColor(palette.onTint); previewCard.addView(parameters);
+        code = text("--- ---", 28); code.setId(R.id.replace_otp_code); code.setGravity(Gravity.CENTER);
+        code.setTextColor(palette.onTint); code.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        code.setMaxLines(1); code.setAutoSizeTextTypeUniformWithConfiguration(16, 28, 1, TypedValue.COMPLEX_UNIT_SP);
+        previewCard.addView(code, new LinearLayout.LayoutParams(-1, -2));
+        copyNew = action("复制新验证码"); copyNew.setId(R.id.replace_otp_copy); copyNew.setOnClickListener(v -> { if (preview != null) copy(preview.code(Totp.now())); });
+        previewCard.addView(copyNew, new LinearLayout.LayoutParams(-1, -2)); appendPanel(content, previewCard, 12);
+        feedback = text("", 12); normalColor = palette.muted; feedback.setTextColor(normalColor);
+        feedback.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); appendPanel(content, feedback, 8);
+        TextView confirmAtService = text("确认服务端换绑成功后，再替换本机记录。", 12);
+        confirmAtService.setTextColor(palette.muted); content.addView(confirmAtService);
         ScrollView scroll = new ScrollView(activity); scroll.addView(content);
         dialog = PrivacyProtection.show(new AlertDialog.Builder(activity).setTitle("更换 2FA").setView(scroll).setNegativeButton("取消", null).setPositiveButton("保存替换", null));
+        TransferDialogs.styleActions(dialog, palette);
         completion = success -> {
             if (closed || activity.isDestroyed()) return;
             if (success) { draft.discarded = true; updated.run(); dialog.dismiss(); }
@@ -101,7 +123,9 @@ public final class OtpReplacementEditor {
         if (preview != null) { preview.close(); preview = null; }
         code.setText("--- ---"); parameters.setText("新验证码预览"); feedback.setText(R.string.otp_replacement_hint); feedback.setTextColor(normalColor);
         if (!input.getText().toString().trim().isEmpty()) try {
-            preview = original.replaceOtp(input.getText().toString()); parameters.setText(preview.otp.description()); updateCode();
+            preview = original.replaceOtp(input.getText().toString());
+            parameters.setText(activity.getString(R.string.otp_replacement_parameters, preview.otp.description()));
+            updateCode();
         } catch (IllegalArgumentException error) { error(error.getMessage()); }
         copyNew.setEnabled(preview != null); dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(preview != null && !draft.saving);
     }
@@ -110,11 +134,12 @@ public final class OtpReplacementEditor {
         if (preview != null) {
             String value = preview.code(Totp.now());
             int split = value.length() / 2;
-            code.setText(activity.getString(R.string.otp_grouped, value.substring(0, split), value.substring(split)));
+            String grouped = activity.getString(R.string.otp_grouped, value.substring(0, split), value.substring(split));
+            if (!grouped.contentEquals(code.getText())) code.setText(grouped);
         }
     }
     public void acceptQr(String text) { if (!closed && !draft.saving) input.setText(text); }
-    public void error(String text) { if (!closed) { feedback.setText(text); feedback.setTextColor(Color.rgb(197,64,77)); } }
+    public void error(String text) { if (!closed) { feedback.setTextColor(palette.danger); feedback.setText(text); } }
     public Draft snapshot() { return closed || draft.discarded || !dialog.isShowing() ? null : draft; }
     public Draft retainedDraft() { return draft.discarded ? null : draft; }
     public void close() {
@@ -132,6 +157,24 @@ public final class OtpReplacementEditor {
         try { activity.getSystemService(ClipboardManager.class).setPrimaryClip(clip); feedback.setText("验证码已复制"); feedback.setTextColor(normalColor); }
         catch (SecurityException error) { error("复制失败，请重试。"); }
     }
-    private TextView text(String value, int size) { TextView result = new TextView(activity); result.setText(value); result.setTextSize(size); result.setPadding(0, dp(4), 0, dp(4)); return result; }
-    private int dp(int value) { return Math.round(value * activity.getResources().getDisplayMetrics().density); }
+    private TextView text(String value, int size) {
+        TextView result = new TextView(activity); result.setText(value); result.setTextSize(size);
+        result.setTextColor(palette.ink); result.setPadding(0, dp(4), 0, dp(4)); return result;
+    }
+    private LinearLayout panel(int color, boolean outline) {
+        LinearLayout panel = new LinearLayout(activity); panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(palette.shape(activity, color, 14, outline));
+        panel.setPadding(dp(12), dp(8), dp(12), dp(8)); return panel;
+    }
+    private void appendPanel(LinearLayout root, View view, int top) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(top); root.addView(view, params);
+    }
+    private Button action(String label) {
+        Button button = new Button(activity); button.setText(label); button.setAllCaps(false); button.setMinHeight(dp(48));
+        button.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled}, new int[0]}, new int[]{palette.muted, palette.ink}));
+        button.setBackgroundTintList(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled}, new int[0]}, new int[]{palette.track, palette.subtle}));
+        return button;
+    }
+    private int dp(int value) { return AppPalette.dp(activity, value); }
 }

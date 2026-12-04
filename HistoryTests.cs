@@ -86,6 +86,56 @@ internal static class HistoryTests
         using (AccountData legacyOtp = SmartParser.ParseUriComponents(legacyLabel + "&issuer=Example", colonAccount))
             Check(legacyOtp.Issuer == "Example", "explicit issuer in legacy AVMX overrides its outer-account label");
     }
+
+    private static void AccountOnlyChecks(string folder)
+    {
+        const string account = "manual@example.com";
+        const string password = "  开发|fixture----🗝  ";
+        string path = Path.Combine(folder, "account-only.bin");
+        var store = new HistoryStore(path);
+        var expiry = new DateTime(2100, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        HistoryEntry saved;
+        using (AccountData value = AccountData.CreateAccountOnly("  " + account + "  ", password)) {
+            Check(value.Account == account && value.Password == password && !value.HasOtp, "manual accounts preserve the exact password without OTP");
+            Check(value.Code(59) == "" && value.ToUri() == "" && value.OriginalText() == "", "manual accounts have no local verifier, OTP URI or reparseable input");
+            Check(value.CopyText(59, true) == "账号：" + account + "\r\n密码：" + password, "copy only includes credentials that are present");
+            saved = store.Record(value, false, expiry);
+            store.Rename(saved.Id, "手动账号");
+            store.SetPinned(saved.Id, true);
+            HistoryEntry duplicate = store.Record(value, false);
+            Check(duplicate.Id == saved.Id && duplicate.Pinned && duplicate.ExpiresAtUtc == expiry && duplicate.Name == "手动账号", "manual duplicate preserves metadata and identity");
+        }
+        using (AccountData totp = AccountParser.Parse(account + "----fixture----" + Secret)) store.Record(totp, true);
+        var reopened = new HistoryStore(path);
+        HistoryEntry actual = reopened.Find(saved.Id);
+        Check(actual != null && actual.Password == password && !actual.HasOtp && actual.CurrentCode(59) == "" &&
+            reopened.Entries.Count == 2 && reopened.Entries[1].HasOtp, "encrypted storage round-trips manual and verification-key records together");
+        byte[] raw = File.ReadAllBytes(path);
+        Check(!Encoding.UTF8.GetString(raw).Contains(password), "manual credentials are encrypted on disk");
+        byte[] file = HistoryTransfer.Encrypt(reopened.Entries, "fixture-only-key");
+        List<HistoryEntry> decoded = HistoryTransfer.Decrypt(file, "fixture-only-key");
+        var target = new HistoryStore(Path.Combine(folder, "manual-restore.bin"));
+        Check(target.Import(decoded) == 2 && target.Entries[0].CopyGroup(59) == actual.CopyGroup(59) &&
+            target.Entries[0].ExpiresAtUtc == expiry && target.Entries[0].Pinned && target.Entries[1].HasOtp,
+            "encrypted backup restores manual and verification-key records without losing data");
+        bool failed = false;
+        try { reopened.ReplaceOtp(actual, Secret); } catch (FormatException) { failed = true; }
+        Check(failed && reopened.Find(saved.Id).InputKind == InputKind.AccountOnly, "unsupported verification-key replacement leaves a manual record unchanged");
+        foreach (string invalid in new string[] { "line\nbreak", "bad\0value", "\uD800" }) {
+            failed = false;
+            try { using (AccountData rejected = AccountData.CreateAccountOnly(account, invalid)) { } } catch (FormatException) { failed = true; }
+            Check(failed, "invalid manual password is rejected without writing a record");
+        }
+        using (AccountData spaces = AccountData.CreateAccountOnly(account, "  "))
+            Check(spaces.Password == "  ", "whitespace-only credentials retain the literal password");
+        using (AccountData social = AccountData.CreateAccountOnly("social@example.com", "")) {
+            HistoryEntry noPassword = store.Record(social, false);
+            var restored = new HistoryStore(path).Find(noPassword.Id);
+            List<HistoryEntry> transfer = HistoryTransfer.Decrypt(HistoryTransfer.Encrypt(new[] { restored }, "fixture-only-key"), "fixture-only-key");
+            Check(restored.Password == "" && restored.CopyGroup(0) == "账号：social@example.com" &&
+                transfer[0].Password == "", "password-free social login records stay password-free when copied, reopened and backed up");
+        }
+    }
     private static void LongFieldTransferChecks(string folder)
     {
         string androidPassword = new string('测', 20000);
@@ -371,6 +421,7 @@ internal static class HistoryTests
             ReplacementChecks(folder);
             ManagementChecks(folder);
             TransferChecks(folder);
+            AccountOnlyChecks(folder);
             LongFieldTransferChecks(folder);
             DateTime durationNow = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc);
             HistoryStore durationStore = new HistoryStore(Path.Combine(folder, "retention.bin"), () => durationNow);

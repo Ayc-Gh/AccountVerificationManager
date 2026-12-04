@@ -29,6 +29,32 @@ public class HistoryTransferTest {
         }
         assertThrows(IOException.class, () -> HistoryTransfer.decrypt(new byte[HistoryTransfer.MAX_BYTES + 1], "test-password"));
     }
+    @Test public void mixedBackupPreservesAccountOnlyWithoutInventingOtpFields() throws Exception {
+        String password = "  Demo | 备份 🔑  ";
+        try (AccountData data = AccountData.accountOnly("manual@example.com", password)) {
+            HistoryEntry manual = HistoryEntry.fromData(UUID.randomUUID().toString(), data, false, 123456789)
+                    .withName("手动新增").withManagement(4102444800000L, true);
+            List<HistoryEntry> rows = new ArrayList<>(fixture());
+            rows.add(manual);
+            byte[] file = HistoryTransfer.encrypt(rows, "Backup 🔑 test");
+            List<HistoryEntry> restored = HistoryTransfer.decrypt(file, "Backup 🔑 test");
+            assertTrue(restored.get(0).hasOtp());
+            HistoryEntry decoded = restored.get(1);
+            assertEquals(AccountData.Kind.ACCOUNT_ONLY, decoded.kind);
+            assertEquals(manual.account, decoded.account);
+            assertEquals(password, decoded.password);
+            assertEquals(manual.name, decoded.name);
+            assertEquals(manual.expiresAt, decoded.expiresAt);
+            assertTrue(decoded.pinned);
+            assertFalse(decoded.automatic);
+            assertFalse(decoded.hasOtp());
+            assertNull(decoded.otp);
+            assertEquals("", decoded.secret);
+            assertEquals("", decoded.issuer);
+            assertEquals("", decoded.firstSeparator);
+            assertEquals("", decoded.lastSeparator);
+        }
+    }
     @Test public void recordAccountIsIndependentOfTheUriLabel() throws Exception {
         String secret = "JBSWY3DPEHPK3PXP", account = "customer:division:123";
         long recognized = 123456789L;

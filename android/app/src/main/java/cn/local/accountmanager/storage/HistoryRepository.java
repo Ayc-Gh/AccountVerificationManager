@@ -46,8 +46,22 @@ public final class HistoryRepository {
         execute(() -> { try (AccountData copy = snapshot.open()) { return store.record(copy, automatic, expires); } }, callback);
     }
     public void recordWithRetention(AccountData data, boolean automatic, RetentionPeriod period, Consumer<String> callback) {
+        recordWithRetention(data, automatic, period, "", callback);
+    }
+    public void recordAccountOnly(String account, String password, String name, RetentionPeriod period,
+                                  Consumer<String> callback) {
+        try (AccountData data = AccountData.accountOnly(account, password)) {
+            recordWithRetention(data, false, period, HistoryEntry.normalizeName(name), callback);
+        }
+    }
+    private void recordWithRetention(AccountData data, boolean automatic, RetentionPeriod period, String initialName,
+                                     Consumer<String> callback) {
         HistoryEntry snapshot = HistoryEntry.fromData("", data, automatic, 0);
-        executeResult(() -> { try (AccountData copy = snapshot.open()) { return store.recordWithRetention(copy, automatic, period); } }, result -> {
+        executeResult(() -> {
+            try (AccountData copy = snapshot.open()) {
+                return store.recordWithRetention(copy, snapshot.automatic, period, initialName);
+            }
+        }, result -> {
             String id = null;
             if (result != null) try (AccountData copy = snapshot.open()) {
                 for (HistoryEntry entry : result) if (HistoryModel.matches(entry, copy)) { id = entry.id; break; }

@@ -55,7 +55,7 @@ public final class HistoryTransfer {
             for (HistoryEntry e : entries) {
                 if (e.expired(System.currentTimeMillis())) throw new IOException("选中的记录已到期，请重新选择。");
                 text(out, e.kind.name()); text(out, e.account); text(out, e.password);
-                try (AccountData data = e.open()) { text(out, AuthenticatorUri.format(data)); }
+                try (AccountData data = e.open()) { text(out, data.hasOtp() ? AuthenticatorUri.format(data) : ""); }
                 text(out, e.name); text(out, e.firstSeparator); text(out, e.lastSeparator);
                 out.writeLong(e.recognizedAt); out.writeLong(e.expiresAt); out.writeBoolean(e.automatic); out.writeBoolean(e.pinned);
             }
@@ -70,12 +70,22 @@ public final class HistoryTransfer {
                 AccountData.Kind kind = AccountData.Kind.valueOf(text(in)); String account = text(in), password = text(in), uri = text(in), name = text(in), first = text(in), last = text(in);
                 long recognized = in.readLong(), expires = in.readLong(); boolean automatic = in.readBoolean(), pinned = in.readBoolean();
                 if (recognized < 0 || expires < 0) throw new IOException("文件时间无效。");
-                try (AccountData otp = kind == AccountData.Kind.RECORD ? AuthenticatorUri.parseRecordBackup(uri, account) : AuthenticatorUri.parse(uri);
-                     AccountData data = new AccountData(account, password, otp.secret, first, last, kind, otp.issuer, otp.otp)) {
+                if (kind == AccountData.Kind.ACCOUNT_ONLY && (!uri.isEmpty() || automatic))
+                    throw new IOException("手动新增的账号记录字段无效。");
+                try (AccountData data = decodeAccount(kind, account, password, uri, first, last)) {
                     entries.add(HistoryEntry.fromData(UUID.randomUUID().toString(), data, automatic, recognized).withName(name).withManagement(expires, pinned));
                 }
             }
             if (in.available() != 0) throw new IOException("文件包含多余数据。"); return entries;
         } catch (IllegalArgumentException e) { throw new IOException("文件记录不受支持：" + e.getMessage()); }
+    }
+
+    private static AccountData decodeAccount(AccountData.Kind kind, String account, String password,
+                                             String uri, String first, String last) {
+        if (kind == AccountData.Kind.ACCOUNT_ONLY)
+            return new AccountData(account, password, "", first, last, kind, "", null);
+        try (AccountData otp = kind == AccountData.Kind.RECORD ? AuthenticatorUri.parseRecordBackup(uri, account) : AuthenticatorUri.parse(uri)) {
+            return new AccountData(account, password, otp.secret, first, last, kind, otp.issuer, otp.otp);
+        }
     }
 }

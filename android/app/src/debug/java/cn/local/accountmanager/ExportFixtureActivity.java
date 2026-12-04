@@ -10,6 +10,8 @@ import cn.local.accountmanager.core.HistoryModel;
 import cn.local.accountmanager.core.LoginJson;
 import cn.local.accountmanager.core.OAuthLogin;
 import cn.local.accountmanager.storage.HistoryRepository;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.Collections;
 
 /** Seeds a fixed QA session for external picker and process-recovery tests, then leaves the task. */
@@ -43,11 +45,15 @@ public final class ExportFixtureActivity extends Activity {
     private void openLogin(HistoryRepository history, HistoryEntry entry) {
         LoginFlow previous = LoginFlow.active;
         if (previous != null) previous.close();
-        LoginFlow flow = new LoginFlow(history, entry, OAuthLogin.Provider.CLAUDE, false);
+        LoginFlow flow = new LoginFlow(history, entry, OAuthLogin.Provider.OPENAI, false);
+        String claims = LoginJson.encode(LoginJson.object("email", entry.account,
+                "https://api.openai.com/auth", LoginJson.object("chatgpt_account_id", "rotation-account",
+                        "chatgpt_user_id", "rotation-user", "chatgpt_plan_type", "plus")));
+        String idToken = "header." + Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(claims.getBytes(StandardCharsets.UTF_8)) + ".synthetic";
         String result = LoginJson.encode(LoginJson.object(
                 "access_token", "rotation-access", "refresh_token", "rotation-refresh", "expires_in", 3600,
-                "account", LoginJson.object("email_address", entry.account, "uuid", "rotation-account"),
-                "organization", LoginJson.object("uuid", "rotation-org")));
+                "id_token", idToken));
         flow.credential = flow.login.parseTokens(result, System.currentTimeMillis());
         LoginFlow.active = flow;
         startActivity(new Intent(this, LoginActivity.class).putExtra("record_id", entry.id));

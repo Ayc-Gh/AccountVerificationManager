@@ -74,7 +74,7 @@ try {
     Open-AvmExportPicker -Device $device -Format CPA | Out-Null
     $editor = Wait-AvmDocumentPicker -Device $device
     $documentName = $editor.GetAttribute('text')
-    if ($documentName -cnotmatch '^claude-[0-9]{13}\.json$') { throw 'The real CPA picker did not offer the expected timestamped Claude filename.' }
+    if ($documentName -cnotmatch '^codex-[0-9]{13}\.json$') { throw 'The real CPA picker did not offer the expected timestamped Codex filename.' }
     $documentPath = "/sdcard/Download/$documentName"
     $before = Invoke-AvmAdb -Device $device -Arguments @('shell', "if [ -e $documentPath ]; then echo present; else echo absent; fi")
     if ($before -ne 'absent') { throw 'A download already exists under the offered filename.' }
@@ -134,10 +134,9 @@ try {
     } finally {
         Restore-AvmRotationSettings -Device $device -Settings $rotationSettings
     }
-    # Only the nonsensitive picker choices survive the original authorized process.
-    Find-QaControl "//node[@package='$qaPackage' and @text='Claude / Anthropic']" $false | Out-Null
-    Find-QaControl "//node[@package='$qaPackage' and @text='官方网页手动登录与授权']" $false | Out-Null
-    $resolved = Invoke-AvmAdb -Device $device -Arguments @('shell', 'cmd', 'package', 'resolve-activity', '--brief', '-a', 'android.intent.action.VIEW', '-c', 'android.intent.category.BROWSABLE', '-d', 'https://claude.ai/oauth/authorize')
+    # The selected login method can survive the original authorized process.
+    Find-QaControl "//node[@package='$qaPackage' and @text='官方网页登录']" $false | Out-Null
+    $resolved = Invoke-AvmAdb -Device $device -Arguments @('shell', 'cmd', 'package', 'resolve-activity', '--brief', '-a', 'android.intent.action.VIEW', '-c', 'android.intent.category.BROWSABLE', '-d', 'https://auth.openai.com/oauth/authorize')
     if ($resolved -notmatch '(?m)^([\w.]+)/[\w.$]+\s*$' -or $Matches[1] -in @('android', $qaPackage, $pickerPackage)) {
         throw 'The emulator has no unambiguous browser for the manual authorization page.'
     }
@@ -155,7 +154,7 @@ try {
     Assert-QaButton '完成登录' $true $true
     Assert-QaButton '生成 CPA 文件' $false $true
     Assert-QaButton '生成 sub2api 文件' $false $true
-    $close = Find-QaControl "//node[@package='$qaPackage' and @text='关闭并清除登录结果']" $true
+    $close = Find-QaControl "//node[@package='$qaPackage' and @text='关闭']" $true
     Touch-AvmNode -Device $device -Node $close | Out-Null
     Write-Output "PASS: fresh manual login opened $browserPackage and returned awaiting authorization; both exports were disabled."
 } finally {

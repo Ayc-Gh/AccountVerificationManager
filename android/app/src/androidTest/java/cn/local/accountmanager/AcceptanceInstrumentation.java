@@ -55,11 +55,17 @@ public final class AcceptanceInstrumentation extends Instrumentation {
     private String exportRotation;
     private String loginRecovery;
     private boolean legacyAutofill;
+    private boolean managedAuthorization;
+    private boolean addAccount;
+    private boolean loginMethods;
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments); preview = arguments != null && "true".equals(arguments.getString("preview"));
         exportRotation = arguments == null ? null : arguments.getString("exportRotation");
         loginRecovery = arguments == null ? null : arguments.getString("loginRecovery");
         legacyAutofill = arguments != null && "true".equals(arguments.getString("legacyAutofill"));
+        managedAuthorization = arguments != null && "true".equals(arguments.getString("managedAuthorization"));
+        addAccount = arguments != null && "true".equals(arguments.getString("addAccount"));
+        loginMethods = arguments != null && "true".equals(arguments.getString("loginMethods"));
         start();
     }
     @Override public void onStart() {
@@ -68,7 +74,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             check(getTargetContext().getPackageName().endsWith(".qa"), "isolated QA application");
             if (getTargetContext().getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())
                 throw new IllegalStateException("Unlock the connected phone before interactive QA checks.");
-            if (exportRotation == null && loginRecovery == null && !legacyAutofill) storageChecks();
+            if (exportRotation == null && loginRecovery == null && !legacyAutofill && !managedAuthorization && !addAccount && !loginMethods) storageChecks();
             activity = (MainActivity) startActivitySync(new Intent(getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             main(() -> activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
             // startActivitySync guarantees creation, while Android grants clipboard reads only after window focus.
@@ -76,6 +82,26 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             repository = ((ManagerApplication) activity.getApplication()).history;
             waitFor(repository::loaded);
             clearRepository();
+            if(loginMethods) {
+                manualLoginMethodChecks();
+                clearRepository();
+                result.putString("stream","PASS: "+passed+" official web login checks.\n");
+                finish(Activity.RESULT_OK,result);
+                return;
+            }
+            if (addAccount) {
+                addAccountChecks();
+                result.putString("stream", "PASS: " + passed + " add account checks.\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
+            if (managedAuthorization) {
+                localAuthorizationChecks();
+                clearRepository();
+                result.putString("stream", "PASS: " + passed + " managed authorization checks.\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (legacyAutofill) {
                 legacyAutofillCopyCheck(savedLoginRecord());
                 clearRepository();
@@ -105,9 +131,12 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             otpReplacementChecks();
             historyManagementChecks();
             transferFileChecks();
+            manualLoginMethodChecks();
             loginChecks();
+            localAuthorizationChecks();
             loginRecoveryChecks("both");
             rotatingDocumentChecks("both");
+            addAccountChecks();
             clearRepository(); main(() -> { click(R.id.nav_parse); click(R.id.clear_input); });
             result.putString("stream", "PASS: " + passed + " on-device checks; Keystore, encrypted persistence, corruption recovery, UI parsing, copies, history, lifecycle.\n");
             finish(Activity.RESULT_OK, result);
@@ -276,7 +305,9 @@ public final class AcceptanceInstrumentation extends Instrumentation {
         activity = next[0]; main(() -> application.unregisterActivityLifecycleCallbacks(callback));
         waitForOnMain(() -> {
             AlertDialog replacement = replacementDialog();
-            return activity.hasWindowFocus() || (replacement != null && replacement.getWindow().getDecorView().hasWindowFocus());
+            AlertDialog addition=visibleAddAccountDialog();
+            return activity.hasWindowFocus() || (replacement != null && replacement.getWindow().getDecorView().hasWindowFocus())
+                    || (addition!=null&&addition.getWindow().getDecorView().hasWindowFocus());
         });
     }
     private void pasteAndClearChecks() throws Exception {
@@ -571,7 +602,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             click(R.id.nav_parse);
             check(activity.findViewById(R.id.qr_photo).isEnabled() && activity.findViewById(R.id.qr_upload).isEnabled(), "both QR import actions available");
             check((activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0, "main window blocks screenshots and recordings");
-            check(BuildConfig.VERSION_NAME.equals("1.10.2-qa") && BuildConfig.VERSION_CODE == 11002, "Android synchronized version 1.10.2");
+            check(BuildConfig.VERSION_NAME.equals("1.10.3-qa") && BuildConfig.VERSION_CODE == 11003, "Android synchronized version 1.10.3");
         });
         String uploadText = "otpauth://totp/Upload:uploaded%40example.com?secret=" + SECRET + "&issuer=Upload&algorithm=SHA256&digits=8&period=60";
         File upload = qrFixture(uploadText);
@@ -964,6 +995,137 @@ public final class AcceptanceInstrumentation extends Instrumentation {
         CountDownLatch removed = new CountDownLatch(1); String id = repository.entries().get(0).id; main(() -> repository.delete(id, ok -> removed.countDown()));
         check(removed.await(10, TimeUnit.SECONDS) && repository.entries().size() == 1, "single delete keeps other history entries");
     }
+
+    private void addAccountChecks() throws Exception {
+        clearRepository();
+        final String account="manual-account@example.com";
+        final String password="  Pa|ss---word \t!?  ";
+        main(()->{
+            click(R.id.nav_history);
+            check("账号管理".contentEquals(text(R.id.nav_history).getText()),"account manager is reachable from its renamed navigation tab");
+            click(R.id.add_account);
+        });
+        main(()->{
+            AlertDialog dialog=addAccountDialog();
+            View form=dialog.getWindow().getDecorView();
+            EditText accountField=form.findViewById(R.id.add_account_account), passwordField=form.findViewById(R.id.add_account_password);
+            check((dialog.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0
+                    && !accountField.isSaveEnabled() && !passwordField.isSaveEnabled()
+                    && passwordField.getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod
+                    && hasText(form,activity.getString(R.string.account_external_verification)),
+                    "add account is capture-protected, masks the password and explains external verification");
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            check(dialog.isShowing()&&form.findViewById(R.id.add_account_feedback).getVisibility()==View.VISIBLE,
+                    "blank credentials leave the editor open and write no record");
+            accountField.setText(" "+account+" ");
+            passwordField.setText(password);
+            form.findViewById(R.id.add_account_retention).performClick();
+        });
+        clickDialog("设置保存期限");
+        clickDialog("保存");
+        recreateActivity();
+        main(()->{
+            AlertDialog dialog=addAccountDialog();
+            View form=dialog.getWindow().getDecorView();
+            check((" "+account+" ").contentEquals(((EditText)form.findViewById(R.id.add_account_account)).getText())
+                    && password.contentEquals(((EditText)form.findViewById(R.id.add_account_password)).getText())
+                    && "保存期限：1天（仅首次保存）".contentEquals(((TextView)form.findViewById(R.id.add_account_retention)).getText()),
+                    "add account preserves the exact in-memory draft and retention through recreation");
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        });
+        waitFor(()->repository.entries().size()==1);
+        waitForOnMain(()->activity.hasWindowFocus());
+        HistoryEntry entry=repository.entries().get(0);
+        check(entry.kind==AccountData.Kind.ACCOUNT_ONLY && !entry.hasOtp() && entry.account.equals(account)&&entry.password.equals(password)
+                && entry.secret.isEmpty()&&entry.expiresAt==entry.recognizedAt+TimeUnit.DAYS.toMillis(1),
+                "manual account is encrypted with exact password, retention and no OTP");
+        HistoryEntry loaded=new EncryptedHistoryStore(getTargetContext()).load().get(0);
+        check(loaded.id.equals(entry.id)&&loaded.password.equals(password)&&!loaded.hasOtp(),"account-only credentials survive encrypted store reload");
+        main(()->{
+            View row=activity.findViewById(R.id.history_list).findViewWithTag("entry:"+entry.id);
+            check(row.findViewWithTag("history-copy-2:"+account)==null&&row.findViewWithTag("history-copy-4:"+account)==null,
+                    "account-only card omits verification code and seed actions");
+            row.findViewWithTag("history-copy-0:"+account).performClick();
+            check(clipboard().equals(account),"manual account copies its account");
+            row.findViewWithTag("history-copy-1:"+account).performClick();
+            check(clipboard().equals(password),"manual account copies its exact password");
+            row.findViewWithTag("history-copy-3:"+account).performClick();
+            String group=clipboard();
+            check(group.equals("账号："+account+"\n密码："+password),"manual account copies only its actual account and password");
+            row.performClick();
+        });
+        main(()->{
+            check(account.contentEquals(text(R.id.account).getText())&&password.contentEquals(text(R.id.password).getText())
+                    && text(R.id.status).getText().toString().contains("邮箱、短信或外部验证器")
+                    && !activity.findViewById(R.id.copy_code).isShown() && !activity.findViewById(R.id.copy_code).isEnabled()
+                    && !activity.findViewById(R.id.replace_otp).isEnabled() && !activity.findViewById(R.id.copy_secret).isShown(),
+                    "manual account opens with copyable credentials and no local OTP UI");
+            click(R.id.nav_history);
+        });
+        ActivityMonitor loginRoute=addMonitor(LoginActivity.class.getName(),null,false);
+        LoginActivity login=null;
+        try {
+            main(()->activity.findViewById(R.id.history_list).findViewWithTag("history-manage:"+entry.id).performClick());
+            clickDialog("账号信息与登录");
+            login=(LoginActivity)waitForMonitorWithTimeout(loginRoute,10000);
+            check(login!=null&&entry.id.equals(login.getIntent().getStringExtra("record_id"))
+                    && login.getIntent().getBooleanExtra(LoginActivity.SHOW_ACCOUNT_INFO,false),
+                    "manual account opens the normal authorized login route without a 2FA seed");
+        } finally {
+            removeMonitor(loginRoute);
+            if(login!=null) { LoginActivity page=login;main(page::finish);waitFor(page::isDestroyed); }
+        }
+        waitForOnMain(()->activity.hasWindowFocus());
+        main(()->{
+            click(R.id.add_account);
+            AlertDialog cancelled=addAccountDialog();
+            ((EditText)cancelled.getWindow().getDecorView().findViewById(R.id.add_account_account)).setText("cancelled@example.com");
+            ((EditText)cancelled.getWindow().getDecorView().findViewById(R.id.add_account_password)).setText("cancelled-fixture");
+            cancelled.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+        });
+        check(repository.entries().size()==1,"cancelling add account keeps the existing record only");
+        CountDownLatch expiring=new CountDownLatch(1);
+        main(()->repository.manage(entry.id,System.currentTimeMillis()+1500,null,ok->expiring.countDown()));
+        check(expiring.await(5,TimeUnit.SECONDS),"manual account expiry can be updated through the same repository");
+        waitFor(()->repository.find(entry.id)==null);
+        waitForOnMain(()->activity.findViewById(R.id.history_list).findViewWithTag("entry:"+entry.id)==null
+                && !activity.findViewById(R.id.copy_password).isEnabled());
+        check(new EncryptedHistoryStore(getTargetContext()).load().isEmpty(),"manual account expiry removes the account and its saved copy actions");
+        main(()->{
+            click(R.id.add_account);
+            AlertDialog editor=addAccountDialog();
+            ((EditText)editor.getWindow().getDecorView().findViewById(R.id.add_account_account)).setText("google-only@example.com");
+            editor.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        });
+        waitFor(()->repository.entries().size()==1);
+        waitForOnMain(()->activity.hasWindowFocus());
+        HistoryEntry loginOnly=repository.entries().get(0);
+        main(()->{
+            View row=activity.findViewById(R.id.history_list).findViewWithTag("entry:"+loginOnly.id);
+            check(loginOnly.account.equals("google-only@example.com")&&loginOnly.password.isEmpty()
+                    && row.findViewWithTag("history-copy-1:"+loginOnly.account)==null,
+                    "add account accepts an email alone and omits the empty password copy action");
+            row.findViewWithTag("history-copy-3:"+loginOnly.account).performClick();
+            check(clipboard().equals("账号："+loginOnly.account),"account-only group copy contains only the saved identity");
+        });
+        clearRepository();
+    }
+
+    private AlertDialog addAccountDialog() {
+        AlertDialog active=visibleAddAccountDialog();
+        if(active==null) throw new AssertionError("add account dialog should be active");
+        return active;
+    }
+
+    private AlertDialog visibleAddAccountDialog() {
+        try {
+            var field=MainActivity.class.getDeclaredField("accountEditor");
+            field.setAccessible(true);
+            AddAccountEditor editor=(AddAccountEditor)field.get(activity);
+            if(editor!=null&&editor.dialog.isShowing()) return editor.dialog;
+        } catch(ReflectiveOperationException error) { throw new AssertionError(error); }
+        return null;
+    }
     private void passwordNodes(android.view.accessibility.AccessibilityNodeInfo root, List<android.view.accessibility.AccessibilityNodeInfo> result) {
         if (root == null) return;
         if ("android.widget.EditText".contentEquals(root.getClassName()) && root.isEnabled()) result.add(root);
@@ -1091,17 +1253,17 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             List<?> accounts = (List<?>) json.get("accounts");
             check("sub2api-data".equals(json.get("type")) && accounts.size() == 1, step + " contains one sub2api account");
             Map<String,Object> account = LoginJson.map(accounts.get(0));
-            check("anthropic".equals(account.get("platform")) && "oauth".equals(account.get("type")), step + " identifies the selected account platform");
+            check("openai".equals(account.get("platform")) && "oauth".equals(account.get("type")), step + " identifies OpenAI OAuth");
             credentials = LoginJson.map(account.get("credentials"));
-            check(credentials.get("expires_at") instanceof Number expiry && expiry.longValue() > System.currentTimeMillis() / 1000,
-                    step + " preserves the numeric expiry in the Anthropic sub2api format");
         } else {
-            check("claude".equals(json.get("type")), step + " contains the selected CPA format");
+            check("codex".equals(json.get("type")), step + " contains the selected CPA format");
         }
-        check("rotation-account".equals(credentials.get("account_uuid")), step + " preserves the selected account UUID");
-        check("alice@example.com".equals(credentials.get(sub ? "email_address" : "email")) && "rotation-access".equals(credentials.get("access_token"))
-                && "rotation-refresh".equals(credentials.get("refresh_token")) && "rotation-org".equals(credentials.get(sub ? "org_uuid" : "organization_uuid")),
-                step + " preserves the synthetic session identity, tokens and organization");
+        String expiry=LoginJson.string(credentials,sub?"expires_at":"expired");
+        check(!expiry.isEmpty()&&java.time.Instant.parse(expiry).isAfter(java.time.Instant.now()),step+" preserves the UTC token expiry");
+        check("rotation-account".equals(credentials.get(sub?"chatgpt_account_id":"account_id")),step+" preserves the selected workspace ID");
+        check("alice@example.com".equals(credentials.get("email"))&&"rotation-access".equals(credentials.get("access_token"))
+                &&"rotation-refresh".equals(credentials.get("refresh_token"))&&!LoginJson.string(credentials,"id_token").isEmpty(),
+                step+" preserves the synthetic session identity and tokens");
     }
     private void checkExportNotice(LoginActivity rotated, boolean sub, String step) throws Exception {
         String expected = (sub ? "sub2api" : "CPA") + " 文件已生成，可继续生成另一种格式。";
@@ -1118,9 +1280,8 @@ public final class AcceptanceInstrumentation extends Instrumentation {
         if (!Arrays.asList("cpa-first", "sub2api-first", "both").contains(order)) throw new IllegalArgumentException("Unknown exportRotation");
         HistoryEntry entry = savedLoginRecord();
         LoginActivity current = (LoginActivity) startActivitySync(new Intent(getTargetContext(), LoginActivity.class).putExtra("record_id", entry.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-        LoginFlow flow = new LoginFlow(repository, entry, OAuthLogin.Provider.CLAUDE, false);
-        String tokens = LoginJson.encode(LoginJson.object("access_token", "rotation-access", "refresh_token", "rotation-refresh", "expires_in", 3600,
-                "account", LoginJson.object("email_address", entry.account, "uuid", "rotation-account"), "organization", LoginJson.object("uuid", "rotation-org")));
+        LoginFlow flow = new LoginFlow(repository, entry, OAuthLogin.Provider.OPENAI, false);
+        String tokens=openAiTokens(entry.account,"rotation-account","rotation-access","rotation-refresh");
         flow.credential = flow.login.parseTokens(tokens, System.currentTimeMillis());
         showLoginFlow(current, flow);
         File directory = new File(getTargetContext().getCacheDir(), "qr-photos");
@@ -1188,7 +1349,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             check(LoginFlow.active == null && flow.credential == null && flow.current() == null, scenario + " clears the login session");
             check(!this.<Button>loginField(page, "cpa").isEnabled() && !this.<Button>loginField(page, "sub").isEnabled(),
                     scenario + " disables both exports");
-            check(this.<Button>loginField(page, "start").isEnabled() && this.<Spinner>loginField(page, "provider").isEnabled()
+            check(this.<Button>loginField(page, "start").isEnabled() && this.<Spinner>loginField(page, "mode").isEnabled()
                     && !this.<Button>loginField(page, "finish").isEnabled(), scenario + " returns to the login choices");
         });
     }
@@ -1214,19 +1375,19 @@ public final class AcceptanceInstrumentation extends Instrumentation {
         addMonitor(browser);
         LoginActivity currentPage = initialPage;
         try {
-            for (OAuthLogin.Provider provider : OAuthLogin.Provider.values()) {
+            for (String error:List.of("access_denied","server_error")) {
+                boolean denied=error.equals("access_denied");
                 final LoginActivity page = currentPage;
                 main(() -> {
                     this.<Spinner>loginField(page, "mode").setSelection(1);
-                    this.<Spinner>loginField(page, "provider").setSelection(provider.ordinal());
                     this.<Button>loginField(page, "start").performClick();
                 });
                 LoginFlow flow = LoginFlow.active;
-                check(flow != null && flow.login.provider == provider, "manual login starts a real loopback session " + provider);
+                check(flow!=null&&flow.login.provider==OAuthLogin.Provider.OPENAI,"official web login starts the real loopback session for "+error);
                 try {
                     main(() -> check("请在官方网页完成登录与授权。".contentEquals(this.<TextView>loginField(page, "status").getText()),
-                            "new login presents its own authorization instructions " + provider));
-                    if (provider == OAuthLogin.Provider.OPENAI) {
+                            "new login presents its own authorization instructions for "+error));
+                    if(denied) {
                         TextView status = loginField(page, "status");
                         main(() -> status.setText("等待定时刷新（测试）"));
                         waitFor(() -> {
@@ -1236,13 +1397,11 @@ public final class AcceptanceInstrumentation extends Instrumentation {
                         });
                     }
                     check("HTTP/1.1 400 Bad Request".equals(sendLoopbackError(flow.login, "wrong-state", "access_denied")),
-                            "foreign state is rejected by the loopback server " + provider);
-                    check(LoginFlow.active == flow && flow.current() != null, "foreign denial leaves the current login active " + provider);
-                    boolean denied = provider == OAuthLogin.Provider.OPENAI;
-                    String error = denied ? "access_denied" : "server_error";
+                            "foreign state is rejected by the loopback server for "+error);
+                    check(LoginFlow.active==flow&&flow.current()!=null,"foreign denial leaves the current login active for "+error);
                     String message = denied ? "本次授权已被拒绝，请重新登录。" : "官方网页未授予授权，请重新登录。";
                     check("HTTP/1.1 200 OK".equals(sendLoopbackError(flow.login, flow.login.state, error)),
-                            "current official error is accepted by the loopback server " + provider);
+                            "current official error is accepted by the loopback server for "+error);
                     checkEndedLogin(page, flow, message, error);
                     CountDownLatch refreshed = new CountDownLatch(1);
                     main(() -> this.<TextView>loginField(page, "status").postDelayed(refreshed::countDown, 1200));
@@ -1291,7 +1450,8 @@ public final class AcceptanceInstrumentation extends Instrumentation {
                 check(mode.getSelectedItemPosition()==1, "older Android defaults to manual browser login");
                 mode.setSelection(0);
                 Button start = loginField(login, "start");
-                check(start.isEnabled() && "历史账号自动填充".equals(mode.getSelectedItem()), "legacy Android can select automatic login for a valid history record");
+                check(start.isEnabled()&&login.getString(R.string.login_mode_autofill).equals(mode.getSelectedItem()),
+                        "legacy Android can select automatic login for a valid history record");
                 start.performClick();
                 TextView status = loginField(login, "status");
                 check(login.getString(R.string.login_one_time_autofill_unavailable).contentEquals(status.getText()),
@@ -1404,40 +1564,158 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             });
         } finally { main(page::finish); waitFor(page::isDestroyed); }
     }
+    private void manualLoginMethodChecks() throws Exception {
+        HistoryEntry password=savedLoginRecord();
+        HistoryEntry email=passwordlessLoginFixture("signin-fixture@example.com");
+        HistoryEntry phone=passwordlessLoginFixture("+12025550113");
+        checkOfficialLoginRoute(password,true);
+        checkOfficialLoginRoute(email,false);
+        checkOfficialLoginRoute(phone,false);
+    }
+
+    private HistoryEntry passwordlessLoginFixture(String account) throws Exception {
+        AtomicReference<String> id=new AtomicReference<>();
+        CountDownLatch done=new CountDownLatch(1);
+        main(()->repository.recordAccountOnly(account,"","",null,saved->{id.set(saved);done.countDown();}));
+        if(!done.await(10,TimeUnit.SECONDS)||id.get()==null) throw new AssertionError("passwordless login fixture was not saved");
+        HistoryEntry entry=repository.find(id.get());
+        if(entry==null) throw new AssertionError("passwordless login fixture could not be loaded");
+        return entry;
+    }
+
+    private void checkOfficialLoginRoute(HistoryEntry entry,boolean rotate)
+            throws Exception {
+        LoginActivity current=openLogin(entry);
+        AtomicReference<Intent> destination=new AtomicReference<>();
+        ActivityMonitor browser=new ActivityMonitor() {
+            @Override public ActivityResult onStartActivity(Intent intent) {
+                if(!Intent.ACTION_VIEW.equals(intent.getAction())) return null;
+                destination.set(intent);
+                return new ActivityResult(Activity.RESULT_CANCELED,null);
+            }
+        };
+        addMonitor(browser);
+        try {
+            LoginActivity page=current;
+            waitForOnMain(()->page.hasWindowFocus() && this.<Button>loginField(page,"start").isEnabled());
+            boolean phone=!OAuthLogin.normalizePhone(entry.account).isEmpty();
+            boolean legacy=Build.VERSION.SDK_INT<LoginAutofillService.MIN_AUTOFILL_API;
+            boolean webDefault=phone||entry.password.isEmpty()||legacy;
+            main(()->{
+                Spinner choices=loginField(page,"mode");
+                check(choices.getCount()==2
+                        && page.getString(R.string.login_mode_autofill).equals(choices.getItemAtPosition(0))
+                        && page.getString(R.string.login_mode_manual).equals(choices.getItemAtPosition(1)),
+                        "ChatGPT exposes only automatic fill and official web");
+                check(choices.getSelectedItemPosition()==(webDefault?OAuthLogin.Method.MANUAL:OAuthLogin.Method.AUTOFILL).ordinal(),
+                        "login defaults to official web when the record or Android version cannot use automatic fill");
+            });
+            if(webDefault) {
+                int restriction=legacy?R.string.login_one_time_autofill_unavailable
+                        :phone?R.string.login_phone_choose_manual:R.string.login_passwordless_choose_manual;
+                main(()->{
+                    this.<Spinner>loginField(page,"mode").setSelection(OAuthLogin.Method.AUTOFILL.ordinal());
+                    this.<Button>loginField(page,"start").performClick();
+                    check(page.getString(restriction).contentEquals(this.<TextView>loginField(page,"status").getText())
+                            && destination.get()==null && LoginFlow.active==null,
+                            "an unsupported automatic fill choice directs the user to the official web route");
+                });
+            }
+            main(()->this.<Spinner>loginField(page,"mode").setSelection(OAuthLogin.Method.MANUAL.ordinal()));
+            String webHelp=page.getString(R.string.login_help_web_openai);
+            waitForOnMain(()->this.<TextView>loginField(page,"loginModeHelp").getText().toString().contains(webHelp));
+            if(phone) main(()->check(this.<TextView>loginField(page,"loginModeHelp").getText().toString().contains(
+                    page.getString(R.string.login_help_web_phone_record)),"phone record explains matching authorized phone or using linked email"));
+            main(()->this.<Button>loginField(page,"start").performClick());
+            waitFor(()->destination.get()!=null);
+            Intent intent=destination.get();
+            Uri uri=intent.getData();
+            LoginFlow launched=LoginFlow.active;
+            check(launched!=null&&entry.id.equals(launched.recordId)&&launched.login.method==OAuthLogin.Method.MANUAL&&!launched.autofill
+                    && uri!=null&&"https".equals(uri.getScheme())&&"auth.openai.com".equals(uri.getHost())
+                    && "/oauth/authorize".equals(uri.getPath())&&uri.getQueryParameter("login_hint")==null
+                    && uri.getQueryParameter("redirect_uri").equals(launched.login.redirect())
+                    && uri.getQueryParameter("code_challenge")!=null && uri.getQueryParameter("state")!=null
+                    && intent.getPackage()==null && intent.hasCategory(Intent.CATEGORY_BROWSABLE),
+                    "ChatGPT official web starts OpenAI authorization with PKCE and ordinary browser handling without automatic fill");
+            if(rotate) {
+                current=rotateLogin(page);
+                LoginActivity rotated=current;
+                main(()->check(LoginFlow.active==launched&&!launched.autofill
+                        && this.<Spinner>loginField(rotated,"mode").getSelectedItemPosition()==OAuthLogin.Method.MANUAL.ordinal(),
+                        "rotating the login screen retains the selected official method and the same active attempt"));
+            }
+        } finally {
+            removeMonitor(browser);
+            LoginActivity page=current;
+            main(page::finish);
+            waitFor(page::isDestroyed);
+            waitFor(()->LoginFlow.active==null);
+        }
+    }
+
     private void loginChecks() throws Exception {
         HistoryEntry entry=savedLoginRecord();
         if (Build.VERSION.SDK_INT < LoginAutofillService.MIN_AUTOFILL_API) legacyAutofillCopyCheck(entry);
         loginCallbackRequestChecks();
-        LoginActivity login=(LoginActivity)startActivitySync(new Intent(getTargetContext(),LoginActivity.class).putExtra("record_id",entry.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        ActivityMonitor accountPage=addMonitor(LoginActivity.class.getName(),null,false);
+        LoginActivity login;
+        try {
+            main(()->{
+                click(R.id.nav_history);
+                activity.findViewById(R.id.history_list).findViewWithTag("history-manage:"+entry.id).performClick();
+            });
+            clickDialog("账号信息与登录");
+            login=(LoginActivity)waitForMonitorWithTimeout(accountPage,10000);
+            check(login!=null && login.getIntent().getBooleanExtra(LoginActivity.SHOW_ACCOUNT_INFO,false)
+                    && entry.id.equals(login.getIntent().getStringExtra("record_id")),"history account-information entry opens the selected record");
+        } finally { removeMonitor(accountPage); }
         main(()->{
             loginAutofillChecks();
             login.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             check((login.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0,"login page remains capture protected");
-            check(this.<Spinner>loginField(login,"provider").getCount()==2&&this.<Spinner>loginField(login,"mode").getCount()==2,"both providers and both modes on Android");
+            check(this.<Spinner>loginField(login,"mode").getCount()==2,"ChatGPT login exposes both app login modes");
             check(!this.<Button>loginField(login,"cpa").isEnabled()&&!this.<Button>loginField(login,"sub").isEnabled(),"Android prevents export before authorization");
             check(!this.<EditText>loginField(login,"callback").isSaveEnabled(),"OAuth callback never saved in Activity state");
-            this.<Spinner>loginField(login,"provider").setSelection(1);this.<Spinner>loginField(login,"mode").setSelection(1);
+            this.<Spinner>loginField(login,"mode").setSelection(OAuthLogin.Method.MANUAL.ordinal());
         });
-        String syntheticTokens = "";
-        for(OAuthLogin.Provider provider:OAuthLogin.Provider.values()){
-            LoginFlow flow=new LoginFlow(repository,entry,provider,false);
-            String idToken="header."+java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(LoginJson.encode(LoginJson.object("email","alice@example.com","https://api.openai.com/auth",LoginJson.object("chatgpt_account_id","acct-demo","chatgpt_plan_type","plus"))).getBytes(StandardCharsets.UTF_8))+".synthetic";
-            String tokens=LoginJson.encode(provider==OAuthLogin.Provider.OPENAI?LoginJson.object("access_token","synthetic-access","refresh_token","synthetic-refresh","id_token",idToken,"expires_in",3600):LoginJson.object("access_token","synthetic-access","refresh_token","synthetic-refresh","expires_in",3600,"account",LoginJson.object("email_address","alice@example.com","uuid","acct-demo"),"organization",LoginJson.object("uuid","org-demo")));
-            if (provider == OAuthLogin.Provider.OPENAI) syntheticTokens = tokens;
-            flow.credential=flow.login.parseTokens(tokens,System.currentTimeMillis());
-            showLoginFlow(login, flow);
-            File exportFolder=new File(getTargetContext().getCacheDir(),"qr-photos");exportFolder.mkdirs();
-            for(boolean sub2api:new boolean[]{false,true}){
-                File exported=new File(exportFolder,"synthetic-login-"+provider+"-"+sub2api+".json");if(exported.exists())exported.delete();
-                ActivityMonitor monitor=new ActivityMonitor(){@Override public ActivityResult onStartActivity(Intent intent){if(!Intent.ACTION_CREATE_DOCUMENT.equals(intent.getAction()))return null;Uri uri=FileProvider.getUriForFile(getTargetContext(),getTargetContext().getPackageName()+".qr-photos",exported);return new ActivityResult(Activity.RESULT_OK,new Intent().setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION));}};
-                addMonitor(monitor);
-                try{main(()->this.<Button>loginField(login,sub2api?"sub":"cpa").performClick());waitFor(()->exported.length()>50);Map<String,Object> actual=LoginJson.map(LoginJson.decode(readUtf8(exported)));check(LoginJson.string(actual,"type").equals(sub2api?"sub2api-data":provider==OAuthLogin.Provider.OPENAI?"codex":"claude"),"actual document route writes login JSON "+provider+" "+sub2api);awaitExportButtons(login, "after " + provider + " export");}finally{removeMonitor(monitor);exported.delete();}
+        String syntheticTokens=openAiTokens(entry.account,"acct-demo","synthetic-access","synthetic-refresh");
+        LoginFlow authorized=new LoginFlow(repository,entry,OAuthLogin.Provider.OPENAI,false);
+        authorized.credential=authorized.login.parseTokens(syntheticTokens,System.currentTimeMillis());
+        authorized.dashboard=dashboardFixture();
+        showLoginFlow(login,authorized);
+        dashboardUiChecks(login,authorized);
+        File exportFolder=new File(getTargetContext().getCacheDir(),"qr-photos");
+        Files.createDirectories(exportFolder.toPath());
+        for(boolean sub2api:new boolean[]{false,true}) {
+            File exported=File.createTempFile("synthetic-login-",".json",exportFolder);
+            ActivityMonitor monitor=new ActivityMonitor() {
+                @Override public ActivityResult onStartActivity(Intent intent) {
+                    if(!Intent.ACTION_CREATE_DOCUMENT.equals(intent.getAction())) return null;
+                    Uri uri=FileProvider.getUriForFile(getTargetContext(),getTargetContext().getPackageName()+".qr-photos",exported);
+                    return new ActivityResult(Activity.RESULT_OK,new Intent().setData(uri)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
+                }
+            };
+            addMonitor(monitor);
+            try {
+                main(()->this.<Button>loginField(login,sub2api?"sub":"cpa").performClick());
+                waitFor(()->exported.length()>50);
+                Map<String,Object> actual=LoginJson.map(LoginJson.decode(readUtf8(exported)));
+                String format=sub2api?"sub2api-data":"codex";
+                check(format.equals(LoginJson.string(actual,"type")),"actual document route writes ChatGPT "+format+" JSON");
+                awaitExportButtons(login,"after ChatGPT "+format+" export");
+            } finally {
+                removeMonitor(monitor);
+                Files.deleteIfExists(exported.toPath());
             }
-            check(LoginJson.string(LoginJson.map(LoginJson.decode(flow.credential.export(false))),"type").equals(provider==OAuthLogin.Provider.OPENAI?"codex":"claude"),"device CPA export shape "+provider);
-            check(LoginJson.string(LoginJson.map(LoginJson.decode(flow.credential.export(true))),"type").equals("sub2api-data"),"device sub2api export shape "+provider);
-            check(flow.current()!=null,"active login bound to current history "+provider);flow.close();
-            check(LoginFlow.active==null&&flow.credential==null&&flow.current()==null,"closing login clears credentials and staged autofill "+provider);
         }
+        check("codex".equals(LoginJson.string(LoginJson.map(LoginJson.decode(authorized.credential.export(false))),"type")),"device CPA export shape");
+        check("sub2api-data".equals(LoginJson.string(LoginJson.map(LoginJson.decode(authorized.credential.export(true))),"type")),"device sub2api export shape");
+        check(authorized.current()!=null,"active login is bound to current history");
+        authorized.close();
+        check(LoginFlow.active==null&&authorized.credential==null&&authorized.current()==null&&authorized.dashboard==null,
+                "closing login clears credentials, account snapshot and staged autofill");
         check(!LoginAutofillService.trusted(getTargetContext(),getTargetContext().getPackageName()),"autofill rejects unsigned lookalike app identity");
         LoginActivity resumed = loginErrorChecks(login);
         String invalid = "历史记录失效或登录超时，请重新开始。";
@@ -1460,6 +1738,323 @@ public final class AcceptanceInstrumentation extends Instrumentation {
         checkEndedLogin(resumed, flow, invalid, "deleted record");
         main(resumed::finish);
         waitFor(resumed::isDestroyed);
+    }
+    private AccountDashboard.Snapshot dashboardFixture() {
+        return dashboardFixture(25.0,75.0);
+    }
+
+    private void localAuthorizationChecks() throws Exception {
+        HistoryEntry entry=savedLoginRecord();
+        Context context=getTargetContext();
+        String directory="acceptance-authorizations", alias="acceptance-grant-v1-";
+        AuthorizedSessionStore store=new AuthorizedSessionStore(context,directory,alias);
+        OAuthLogin.Credential personal=managedFixture(entry,"account-personal","plus","offline-access-one");
+        OAuthLogin.Credential premium=managedFixture(entry,"account-premium","business_premium","offline-access-two");
+        Map<String,Object> olderSavedGrant=ManagedOpenAi.protectedStorageFields(premium);
+        olderSavedGrant.put("id",personal.idToken);
+        OAuthLogin.Credential saved=ManagedOpenAi.restoreProtectedFields(olderSavedGrant,entry.account);
+        AccountDashboard.Workspace current=new AccountDashboard.Workspace(premium.accountId,"Premium fixture","workspace",
+                "business_premium",false,true,"member","premium");
+        AccountDashboard.Workspace ownerWorkspace=new AccountDashboard.Workspace(premium.accountId,"Premium fixture","workspace",
+                "business_premium",false,true,"owner","premium");
+        AccountDashboard.Billing billing=new AccountDashboard.Billing(true,true,false,"month","EGP",
+                null,null,null,null,"");
+        AtomicBoolean rejectNextRead=new AtomicBoolean();
+        CountDownLatch refreshArrived=new CountDownLatch(1), allowRefresh=new CountDownLatch(1), refreshReturning=new CountDownLatch(1);
+        AtomicInteger invoicesRead=new AtomicInteger();
+        List<Integer> requestedOffsets=Collections.synchronizedList(new ArrayList<>());
+        LoginFlow.ManagedGateway gateway=new LoginFlow.ManagedGateway() {
+            @Override public AccountDashboard.Snapshot read(OAuthLogin.Credential grant,AccountDashboard.Request request) {
+                if(!grant.accountId.equals(current.id())) throw new AssertionError("dashboard grant is scoped to wrong workspace");
+                long now=System.currentTimeMillis();
+                boolean rejected=rejectNextRead.getAndSet(false);
+                return new AccountDashboard.Snapshot(current.plan(),false,null,null,null,null,null,0L,0L,
+                        List.of(),true,now,rejected?AccountDashboard.ReadState.REAUTHENTICATE:AccountDashboard.ReadState.READY,
+                        current,billing,null);
+            }
+
+            @Override public OAuthLogin.Credential refresh(OAuthLogin.Credential grant,AccountDashboard.Request request) {
+                refreshArrived.countDown();
+                try {
+                    if(!allowRefresh.await(15,TimeUnit.SECONDS)) throw new AssertionError("test refresh not released");
+                } catch (InterruptedException e) { throw new AssertionError(e); }
+                refreshReturning.countDown();
+                return managedFixture(entry,premium.accountId,premium.plan,"offline-rotation-after-logout");
+            }
+
+            @Override public AccountDashboard.MembersPage members(OAuthLogin.Credential grant,AccountDashboard.Request request,int offset) {
+                if(!grant.accountId.equals(current.id())) throw new AssertionError("member grant is scoped to wrong workspace");
+                requestedOffsets.add(offset);
+                return new AccountDashboard.MembersPage(AccountDashboard.DetailState.READY,List.of(new AccountDashboard.Member(
+                        "member-fixture",offset==0?"First member fixture":"Second page fixture","","member","premium",null,null,offset==0)),
+                        26L,offset,25);
+            }
+
+            @Override public AccountDashboard.InvoicesPage invoices(OAuthLogin.Credential grant,AccountDashboard.Request request,
+                                                                    AccountDashboard.Workspace workspace) {
+                if(!grant.accountId.equals(current.id())||!workspace.id().equals(current.id())||!"owner".equals(workspace.role()))
+                    throw new AssertionError("invoice call requires current owner");
+                invoicesRead.incrementAndGet();
+                return new AccountDashboard.InvoicesPage(AccountDashboard.DetailState.READY,List.of(
+                        new AccountDashboard.Invoice("paid","EGP","100.25",true,System.currentTimeMillis())));
+            }
+        };
+        store.remove(entry.id);
+        LoginActivity account=null;
+        LoginFlow flow=null;
+        try {
+            check(store.save(entry,saved,()->true),"OpenAI grant saved using Android Keystore");
+            File encrypted=new File(context.getNoBackupFilesDir(),directory+"/"+entry.id+".bin");
+            String ciphertext=readUtf8(encrypted);
+            KeyStore keys=KeyStore.getInstance("AndroidKeyStore");keys.load(null);
+            check(!ciphertext.contains(saved.refresh)&&!ciphertext.contains(saved.access)&&!ciphertext.contains(entry.account)
+                    && keys.getKey(alias+entry.id,null).getEncoded()==null,"local grant ciphertext and non-exportable key");
+            OAuthLogin.Credential reopened=new AuthorizedSessionStore(context,directory,alias).load(entry.withName("Renamed fixture"));
+            check(reopened!=null&&reopened.access.equals(saved.access)&&reopened.refresh.equals(saved.refresh)
+                    && reopened.accountId.equals(premium.accountId)&&!reopened.canExportAt(System.currentTimeMillis()),
+                    "new store restores the authorized workspace without replacing it with the older identity-token workspace");
+            flow=new LoginFlow(repository,entry,OAuthLogin.Provider.OPENAI,false,store,gateway);
+            LoginFlow approved=flow;
+            main(()->approved.restore(reopened));
+            waitFor(()->approved.dashboard!=null);
+            LoginFlow.active=approved;
+            account=(LoginActivity)startActivitySync(new Intent(context,LoginActivity.class).putExtra("record_id",entry.id)
+                    .putExtra(LoginActivity.SHOW_ACCOUNT_INFO,true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            LoginActivity page=account;
+            waitForOnMain(()->page.hasWindowFocus() && hasText(page.getWindow().getDecorView(),"当前工作空间：Premium fixture"));
+            AccountDashboard.Snapshot offered=approved.dashboard;
+            main(()->{approved.dashboard=null;page.updated();});
+            waitForOnMain(()->hasText(page.getWindow().getDecorView(),"工作空间状态：暂未取得"));
+            main(()->{
+                View screen=page.getWindow().getDecorView();
+                check(hasText(screen,"工作空间 ID："+premium.accountId),"verified current ID is visible when optional workspace data is unavailable");
+                screen.findViewWithTag("account-workspace-copy-id").performClick();
+                ClipData copied=page.getSystemService(ClipboardManager.class).getPrimaryClip();
+                check(copied!=null&&premium.accountId.contentEquals(copied.getItemAt(0).getText())
+                        && copied.getDescription().getExtras()!=null
+                        && copied.getDescription().getExtras().getBoolean("android.content.extra.IS_SENSITIVE"),
+                        "the current workspace ID is copied with sensitive clipboard protection");
+                approved.dashboard=offered;page.updated();
+            });
+            waitForOnMain(()->hasText(page.getWindow().getDecorView(),"工作空间状态：当前登录可访问"));
+            main(()->{
+                View screen=page.getWindow().getDecorView();
+                TextView membership=screen.findViewWithTag("account-workspace-membership");
+                check(hasText(screen,"Business Premium")&&hasText(screen,"当前工作空间：Premium fixture")
+                        && hasText(screen,"工作空间 ID："+premium.accountId)&&membership.getText().toString().contains("当前席位：Premium")
+                        && screen.findViewWithTag("account-workspace-switch")==null
+                        && !hasText(screen,"切换工作空间"),"reopened account view shows only the saved workspace, its plan and its seat");
+                check(requestedOffsets.isEmpty()&&invoicesRead.get()==0,"dashboard refresh does not fetch roster pages or invoices");
+                screen.findViewWithTag("account-workspace-members").performClick();
+            });
+            AlertDialog members=expectWorkspaceDialog(page,"工作空间成员与席位","工作空间角色：成员","当前席位：Premium","第 1 页 · 1 位成员 · 共 26 位");
+            main(()->members.getWindow().getDecorView().findViewWithTag("workspace-members-next").performClick());
+            expectWorkspaceDialog(page,"工作空间成员与席位","第 2 页 · 1 位成员 · 共 26 位",
+                    "Second page fixture\n角色：成员 · 席位：Premium");
+            main(()->members.getWindow().getDecorView().findViewWithTag("workspace-members-prev").performClick());
+            expectWorkspaceDialog(page,"工作空间成员与席位","第 1 页 · 1 位成员 · 共 26 位");
+            check(requestedOffsets.equals(List.of(0,25,0)),"member paging only reads the explicitly requested offset");
+            closeWorkspaceDialog(page,members);
+
+            main(()->page.getWindow().getDecorView().findViewWithTag("account-workspace-billing").performClick());
+            AlertDialog memberBilling=expectWorkspaceDialog(page,"当前授权账单","结算币种：EGP","账单周期：每月",
+                    "只有当前工作空间的所有者可以读取近期发票。");
+            check(invoicesRead.get()==0,"non-owner keeps in-app billing summary without an invoice request");
+            closeWorkspaceDialog(page,memberBilling);
+
+            main(()->{
+                approved.dashboard=new AccountDashboard.Snapshot(current.plan(),false,null,null,null,null,null,0L,0L,
+                        List.of(),true,System.currentTimeMillis(),AccountDashboard.ReadState.READY,ownerWorkspace,billing,null);
+                page.getWindow().getDecorView().findViewWithTag("account-workspace-billing").performClick();
+            });
+            AlertDialog ownerBilling=expectWorkspaceDialog(page,"当前授权账单","结算币种：EGP");
+            waitForOnMain(()->containsText(ownerBilling.getWindow().getDecorView(),"实付金额：EGP 100.25"));
+            check(invoicesRead.get()==1,"current owner sees recent invoices in the app");
+            closeWorkspaceDialog(page,ownerBilling);
+            rejectNextRead.set(true);
+            main(approved::refreshDashboard);
+            check(refreshArrived.await(8,TimeUnit.SECONDS),"a rejected dashboard access refreshes the stored grant");
+            main(()->page.getWindow().getDecorView().findViewWithTag("login-logout").performClick());
+            clickDialog("退出登录");
+            waitForOnMain(()->approved.closed && approved.credential==null
+                    && page.getWindow().getDecorView().findViewWithTag("login-logout").getVisibility()==View.GONE);
+            allowRefresh.countDown();
+            check(refreshReturning.await(5,TimeUnit.SECONDS)
+                    && !store.save(entry,saved,()->approved.current()!=null)
+                    && new AuthorizedSessionStore(context,directory,alias).load(entry)==null,
+                    "logout deletes the persisted grant and prevents a pending refresh from restoring it");
+            keys.load(null);
+            check(!keys.containsAlias(alias+entry.id),"logout removes the authorization Keystore key");
+        } finally {
+            allowRefresh.countDown();
+            if(flow!=null) flow.close();
+            if(account!=null) { LoginActivity page=account;main(page::finish);waitFor(page::isDestroyed); }
+            store.remove(entry.id);
+        }
+    }
+
+    private AlertDialog expectWorkspaceDialog(LoginActivity page,String title,String... expected) throws Exception {
+        AtomicReference<AlertDialog> found=new AtomicReference<>();
+        waitForOnMain(()->{
+            AlertDialog dialog=loginField(page,"workspaceDetails");
+            if(dialog==null||!dialog.isShowing()) return false;
+            View window=dialog.getWindow().getDecorView();
+            if(!window.hasWindowFocus()||!hasText(window,title)) return false;
+            for(String line:expected) if(!containsText(window,line)) return false;
+            found.set(dialog);
+            return true;
+        });
+        main(()->check((found.get().getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0,
+                "current workspace details remain in a capture-protected app dialog"));
+        return found.get();
+    }
+
+    private boolean containsText(View view,String text) {
+        if(view instanceof TextView line && line.getText().toString().contains(text)) return true;
+        if(view instanceof ViewGroup group) {
+            for(int index=0;index<group.getChildCount();index++)
+                if(containsText(group.getChildAt(index),text)) return true;
+        }
+        return false;
+    }
+
+    private void closeWorkspaceDialog(LoginActivity page,AlertDialog dialog) throws Exception {
+        main(()->dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick());
+        waitForOnMain(()->!dialog.isShowing()&&page.hasWindowFocus());
+    }
+
+    private OAuthLogin.Credential managedFixture(HistoryEntry entry,String account,String plan,String accessMarker) {
+        long now=System.currentTimeMillis();
+        Map<String,Object> identity=LoginJson.object("chatgpt_account_id",account,"chatgpt_user_id","fixture-user","chatgpt_plan_type",plan);
+        String id=fixtureJwt(LoginJson.object("email",entry.account,"exp",now/1000+3600,"https://api.openai.com/auth",identity));
+        String access=fixtureJwt(LoginJson.object("email",entry.account,"exp",now/1000+3600,"https://api.openai.com/auth",identity,"jti",accessMarker));
+        return new OAuthLogin(OAuthLogin.Provider.OPENAI,entry.account).parseTokens(LoginJson.encode(LoginJson.object(
+                "access_token",access,"refresh_token","offline-synthetic-refresh","id_token",id,"expires_in",3600)),now);
+    }
+
+    private String fixtureJwt(Map<String,Object> claims) {
+        return "header."+Base64.getUrlEncoder().withoutPadding().encodeToString(LoginJson.encode(claims).getBytes(StandardCharsets.UTF_8))+".synthetic";
+    }
+
+    private String openAiTokens(String email,String workspace,String access,String refresh) {
+        String id=fixtureJwt(LoginJson.object("email",email,"https://api.openai.com/auth",
+                LoginJson.object("chatgpt_account_id",workspace,"chatgpt_user_id",workspace+"-user","chatgpt_plan_type","plus")));
+        return LoginJson.encode(LoginJson.object("access_token",access,"refresh_token",refresh,"id_token",id,"expires_in",3600));
+    }
+
+    private AccountDashboard.Snapshot dashboardFixture(double fiveHours,double sevenDays) {
+        long now=System.currentTimeMillis();
+        return new AccountDashboard.Snapshot("business_premium",false,now-TimeUnit.DAYS.toMillis(6),now+TimeUnit.DAYS.toMillis(30),
+                now+TimeUnit.DAYS.toMillis(11),
+                new AccountDashboard.Window(fiveHours,now+TimeUnit.HOURS.toMillis(3)),
+                new AccountDashboard.Window(sevenDays,now+TimeUnit.DAYS.toMillis(2)),
+                1L,null,Collections.emptyList(),true,now,AccountDashboard.ReadState.READY);
+    }
+
+    private void dashboardUiChecks(LoginActivity page, LoginFlow flow) throws Exception {
+        AccountDashboard.Snapshot snapshot=flow.dashboard;
+        main(()->{
+            View screen=page.getWindow().getDecorView();
+            TextView plan=screen.findViewWithTag("account-plan"), expiry=screen.findViewWithTag("account-expiry");
+            TextView workspaceStart=screen.findViewWithTag("account-workspace-subscription-start");
+            TextView workspaceExpiry=screen.findViewWithTag("account-workspace-entitlement-expiry");
+            TextView fiveHours=screen.findViewWithTag("account-five-hour"), week=screen.findViewWithTag("account-seven-day");
+            TextView credits=screen.findViewWithTag("account-credits");
+            DashboardUsageBar fiveBar=screen.findViewWithTag("account-five-hour-bar"), weekBar=screen.findViewWithTag("account-seven-day-bar");
+            Button reset=screen.findViewWithTag("account-reset");
+            check(plan.getText().toString().contains("Business Premium") && expiry.getText().toString().contains("套餐到期日期")
+                    && !expiry.getText().toString().contains("暂未取得"),"account page renders the service plan and subscription expiry");
+            java.text.DateFormat dates=java.text.DateFormat.getDateTimeInstance();
+            check(workspaceStart.getText().toString().equals(page.getString(R.string.login_dashboard_workspace_subscription_start,
+                        dates.format(new Date(snapshot.subscriptionStartsAt()))))
+                    && workspaceExpiry.getText().toString().equals(page.getString(R.string.login_dashboard_workspace_entitlement_expiry,
+                        dates.format(new Date(snapshot.workspaceEntitlementExpiresAt()))))
+                    && expiry.getText().toString().equals(page.getString(R.string.login_dashboard_expiry,
+                        dates.format(new Date(snapshot.subscriptionExpiresAt())))),
+                    "workspace subscription start, plan expiry and workspace entitlement expiry show distinct dates");
+            check(fiveHours.getText().toString().contains("25") && week.getText().toString().contains("75")
+                    && fiveHours.getText().toString().contains("重置") && week.getText().toString().contains("重置"),"account page renders both exact quota windows and countdowns");
+            AppPalette colors=AppPalette.from(page);
+            check(fiveBar.band()==DashboardUsageBar.Band.MEDIUM && fiveBar.fraction()==.25
+                    && weekBar.band()==DashboardUsageBar.Band.HIGH && weekBar.fraction()==.75
+                    && fiveHours.getCurrentTextColor()==colors.yellowText && week.getCurrentTextColor()==colors.greenText,
+                    "round usage tracks use the real remaining fraction and semantic bands");
+            check(plan.getBackground() instanceof android.graphics.drawable.GradientDrawable badge
+                    && badge.getColor().getDefaultColor()==colors.premium.fill(),
+                    "Business Premium displays a tier-colored background");
+            fiveBar.setRemaining(50.0);
+            check(fiveBar.band()==DashboardUsageBar.Band.HIGH,"exactly 50 percent selects green");
+            fiveBar.setRemaining(49.99);
+            check(fiveBar.band()==DashboardUsageBar.Band.MEDIUM,"just below 50 percent selects yellow");
+            fiveBar.setRemaining(24.99);
+            check(fiveBar.band()==DashboardUsageBar.Band.LOW,"just below 25 percent selects red");
+            fiveBar.setRemaining(0.0);
+            check(fiveBar.band()==DashboardUsageBar.Band.LOW && fiveBar.labelColor()==colors.redText
+                    && fiveBar.fraction()==0,"zero is a real red-band quota with an empty track");
+            fiveBar.setRemaining(null);
+            check(fiveBar.band()==DashboardUsageBar.Band.UNKNOWN && fiveBar.labelColor()==colors.muted
+                    && fiveBar.fraction()==0 && fiveBar.getImportantForAccessibility()==View.IMPORTANT_FOR_ACCESSIBILITY_NO,
+                    "missing quota stays neutral with an empty decorative track");
+            fiveBar.setRemaining(25.0);
+            check(credits.getText().toString().contains("1 张") && reset.isEnabled(),"known available credit exposes an enabled user action");
+            reset.performClick();
+            check(!flow.dashboardBusy() && flow.dashboard==snapshot,"opening reset confirmation does not start a request");
+        });
+        if (Build.VERSION.SDK_INT>=29) {
+            waitForOnMain(()->WindowInspector.getGlobalWindowViews().stream().anyMatch(window->hasText(window,"确认使用")));
+            main(()->{
+                View dialog=WindowInspector.getGlobalWindowViews().stream().filter(window->hasText(window,"确认使用"))
+                        .findFirst().orElseThrow();
+                check(dialog.getLayoutParams() instanceof WindowManager.LayoutParams params
+                        && (params.flags&WindowManager.LayoutParams.FLAG_SECURE)!=0,"reset confirmation window remains capture protected");
+                View cancel=dialog.findViewById(android.R.id.button2);
+                if (cancel==null || !cancel.performClick()) throw new AssertionError("could not cancel the reset confirmation");
+            });
+            waitForOnMain(()->WindowInspector.getGlobalWindowViews().stream().noneMatch(window->hasText(window,"确认使用")));
+        } else sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        main(()->check(!flow.dashboardBusy() && flow.dashboard==snapshot,"cancelling the confirmation does not consume a credit"));
+
+        main(()->page.getWindow().getDecorView().findViewWithTag("account-workspace-billing").performClick());
+        AlertDialog billing=expectWorkspaceDialog(page,"当前授权账单","工作空间 ID："+flow.credential.accountId,
+                "当前授权暂未返回更多账单信息。");
+        closeWorkspaceDialog(page,billing);
+
+        java.text.NumberFormat numbers=java.text.NumberFormat.getNumberInstance(page.getResources().getConfiguration().getLocales().get(0));
+        numbers.setMaximumFractionDigits(2);
+        checkQuotaLabels(page,flow,49.99,24.99,numbers.format(49.99)+"%",numbers.format(24.99)+"%",
+                "two-decimal labels stay on the correct side of both color boundaries");
+        checkQuotaLabels(page,flow,49.999,24.999,"<"+numbers.format(50)+"%","<"+numbers.format(25)+"%",
+                "rounding across an impending threshold uses a less-than label");
+        checkQuotaLabels(page,flow,.001,0,"<"+numbers.format(.01)+"%",numbers.format(0)+"%",
+                "a tiny positive percent stays distinct from exact zero");
+
+        main(()->{
+            flow.dashboard=new AccountDashboard.Snapshot(snapshot.plan(),snapshot.planFromAuthorization(),null,snapshot.subscriptionExpiresAt(),null,
+                    snapshot.fiveHours(),snapshot.sevenDays(),0L,0L,Collections.emptyList(),true,snapshot.readAt(),snapshot.readState());
+            page.updated();
+        });
+        waitForOnMain(()->!page.getWindow().getDecorView().findViewWithTag("account-reset").isEnabled());
+        main(()->{
+            TextView credits=page.getWindow().getDecorView().findViewWithTag("account-credits");
+            check(credits.getText().toString().contains("0 张"),"zero credits are displayed and disable the reset button");
+            TextView workspaceStart=page.getWindow().getDecorView().findViewWithTag("account-workspace-subscription-start");
+            TextView workspaceExpiry=page.getWindow().getDecorView().findViewWithTag("account-workspace-entitlement-expiry");
+            check("工作空间订阅开始日期：暂未取得".contentEquals(workspaceStart.getText())
+                    && "工作空间权益到期日期：暂未取得".contentEquals(workspaceExpiry.getText()),
+                    "missing workspace dates stay unknown on a Business plan");
+        });
+    }
+
+    private void checkQuotaLabels(LoginActivity page,LoginFlow flow,double five,double seven,
+                                  String expectedFive,String expectedSeven,String label) throws Exception {
+        main(()->{flow.dashboard=dashboardFixture(five,seven);page.updated();});
+        waitForOnMain(()->{
+            View screen=page.getWindow().getDecorView();
+            TextView fiveLabel=screen.findViewWithTag("account-five-hour"), sevenLabel=screen.findViewWithTag("account-seven-day");
+            return fiveLabel.getText().toString().startsWith("剩余 "+expectedFive)
+                    && sevenLabel.getText().toString().startsWith("剩余 "+expectedSeven);
+        });
+        check(true,label);
     }
     private void clearRepository() throws Exception {
         CountDownLatch latch = new CountDownLatch(1); boolean[] ok = {false};
