@@ -7,6 +7,7 @@ import android.util.AtomicFile;
 import java.io.*;
 import java.security.*;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import cn.local.accountmanager.core.*;
@@ -89,6 +90,20 @@ public final class EncryptedHistoryStore {
     }
     public synchronized List<HistoryEntry> manage(String id, Long expires, Boolean pinned) throws IOException, GeneralSecurityException {
         List<HistoryEntry> next = HistoryModel.manage(load(), id, expires, pinned, System.currentTimeMillis()); write(next); return next;
+    }
+    record SubscriptionExpiry(List<HistoryEntry> entries, boolean saved) {}
+    synchronized SubscriptionExpiry syncSubscriptionExpiry(HistoryEntry expected, long expires, BooleanSupplier active)
+            throws IOException, GeneralSecurityException {
+        List<HistoryEntry> current = load();
+        List<HistoryEntry> next = HistoryModel.syncSubscriptionExpiry(current, expected, expires, System.currentTimeMillis());
+        if (next == current || !active.getAsBoolean()) return new SubscriptionExpiry(current, true);
+        try {
+            write(next);
+            return new SubscriptionExpiry(next, true);
+        } catch (IOException | GeneralSecurityException | RuntimeException ignored) {
+            // Keep the dashboard usable on write failure when the history can still be read.
+            return new SubscriptionExpiry(load(), false);
+        }
     }
     public synchronized List<HistoryEntry> importEntries(List<HistoryEntry> incoming) throws IOException, GeneralSecurityException {
         List<HistoryEntry> next = HistoryModel.importEntries(load(), incoming, System.currentTimeMillis()); write(next); return next;

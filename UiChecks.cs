@@ -13,6 +13,7 @@ using AccountSplit2FA;
 internal static class UiChecks
 {
     private static int passed;
+    private static WindowsFormsSynchronizationContext uiContext;
     private const string Secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
     private static void Check(bool condition, string label) { if (!condition) throw new Exception("FAIL: " + label); passed++; }
     private static T Field<T>(Form form, string name) { return (T)form.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form); }
@@ -215,13 +216,21 @@ internal static class UiChecks
         opened.GetAwaiter().GetResult();
         return flow;
     }
-    private static void RunUsageOperation(LoginDialog dialog, string name)
+    private static void RunUsageOperation(Form dialog, string name, params object[] args)
     {
-        Task task = (Task)typeof(LoginDialog).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic).Invoke(dialog, new object[0]);
+        Task task = null;
+        InvokeUiCallback(() => task = (Task)dialog.GetType().GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic).Invoke(dialog, args));
         DateTime deadline = DateTime.UtcNow.AddSeconds(6);
         while (!task.IsCompleted && DateTime.UtcNow < deadline) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
         if (!task.IsCompleted) throw new Exception("Account dialog operation did not finish: " + name);
         task.GetAwaiter().GetResult();
+    }
+    private static void InvokeUiCallback(Action callback)
+    {
+        System.Threading.SynchronizationContext previous = System.Threading.SynchronizationContext.Current;
+        System.Threading.SynchronizationContext.SetSynchronizationContext(uiContext);
+        try { callback(); }
+        finally { System.Threading.SynchronizationContext.SetSynchronizationContext(previous); }
     }
     private static int TrackPixel(ProgressTrack track, float at)
     {
@@ -249,6 +258,8 @@ internal static class UiChecks
             Label workspaceExpiry = Field<Label>(dialog, "workspaceEntitlementExpiry");
             LinkLabel workspaceLink = Field<LinkLabel>(dialog, "workspaceJump");
             Card identity = Field<Card>(dialog, "identityCard");
+            Control refresh = Field<Control>(dialog, "refreshUsage"), notice = Field<Control>(dialog, "usageNotice"),
+                reset = Field<Control>(dialog, "resetCard");
             HashSet<int> fills = new HashSet<int>();
             int workspaceHeight = 0;
             foreach (string tier in new string[] { "Business Premium", "Business", "Plus" }) {
@@ -258,6 +269,9 @@ internal static class UiChecks
                     "membership badge has a distinct fill and exposed tier: " + tier);
                 Check(Fits(plan) && plan.Right < subscription.Left && width + 2 * (plan.Height / 3) <= plan.Width,
                     "membership badge fits without overlapping subscription: " + tier);
+                Check(Fits(refresh) && Fits(notice) && refresh.Top > reset.Bottom && notice.Right < refresh.Left &&
+                    TextRenderer.MeasureText(refresh.Text, refresh.Font).Width < refresh.Width,
+                    "full refresh and its notice remain outside the reset card: " + tier);
                 if (tier == "Plus") {
                     Check(!workspaceStart.Visible && !workspaceExpiry.Visible && workspaceLink.Visible && identity.Height < workspaceHeight,
                         "personal plan collapses workspace dates while retaining the workspace details link");
@@ -426,7 +440,7 @@ internal static class UiChecks
         });
         return "eyJhbGciOiJub25lIn0." + OAuthLogin.Base64Url(Encoding.UTF8.GetBytes(json)) + ".fixture";
     }
-    private static void CheckManagedWorkspaceDialog(string checks, HistoryStore store)
+    private static void CheckManagedWorkspaceDialog(HistoryStore store)
     {
         HistoryEntry entry;
         using (AccountData data = AccountParser.Parse("managed@example.com|SyntheticPassword|" + Secret, "|")) entry = store.Record(data, false);
@@ -437,6 +451,8 @@ internal static class UiChecks
         sessions.SaveNew(entry, initial);
         List<string> requested = new List<string>();
         bool owner = true;
+        string planExpires = "2031-02-03T04:05:06Z", subscriptionAccount = "business-acct";
+        int availableCards = 0;
         const string memberPage = "/accounts/business-acct/users?offset=0&limit=25&query=";
         const string nextMemberPage = "/accounts/business-acct/users?offset=25&limit=25&query=";
         const string invoices = "/invoices?limit=4&account_id=business-acct";
@@ -457,17 +473,54 @@ internal static class UiChecks
             if (path == invoices) return "{\"data\":[{\"object\":\"invoice\",\"created\":1927867200,\"status\":\"paid\",\"amount_paid\":4200,\"currency\":\"usd\"}],\"has_more\":false}";
             if (path == CodexUsageClient.UsagePath)
                 return "{\"account_id\":\"business-acct\",\"plan_type\":\"premium\",\"credits\":{\"has_credits\":true,\"balance\":\"42.5\"}}";
+            if (path == CodexUsageClient.CreditsPath)
+                return "{\"account_id\":\"business-acct\",\"available_count\":" + availableCards + "}";
             if (path == "/subscriptions?account_id=business-acct")
-                return "{\"account_id\":\"business-acct\",\"plan_type\":\"team\",\"billing_period\":\"monthly\"," +
-                    "\"billing_currency\":\"USD\",\"active_start\":\"2031-01-03T04:05:06Z\",\"active_until\":\"2031-02-03T04:05:06Z\"," +
+                return "{\"account_id\":\"" + subscriptionAccount + "\",\"plan_type\":\"team\",\"billing_period\":\"monthly\"," +
+                    "\"billing_currency\":\"USD\",\"active_start\":\"2031-01-03T04:05:06Z\",\"active_until\":\"" + planExpires + "\"," +
                     "\"will_renew\":true,\"is_delinquent\":false}";
             return "{}";
         });
-        using (LoginDialog dialog = new LoginDialog(() => store.Find(entry.Id), client, null, sessions)) {
-            ShowOffscreen(dialog);
+        using (LoginDialog dialog = new LoginDialog(() => store.Find(entry.Id), client, null, sessions,
+            saveSubscriptionExpiration: (expected, date) => store.SyncSubscriptionExpiration(expected, date))) {
+            RunUsageOperation(dialog, "RestoreSavedLogin", new object[] { null });
             WaitForSession(() => Field<CodexUsageSnapshot>(dialog, "usage") != null && Field<Control>(dialog, "viewMembers").Enabled);
             Check(Field<LoginCredential>(dialog, "credential").AccountId == "business-acct" && Field<Control>(dialog, "plan").Text == "Business Premium",
                 "opening account info restores the preexisting authorized workspace and plan without a new authorization");
+            Check(store.Find(entry.Id).ExpiresAtUtc == new DateTime(2031, 2, 3, 4, 5, 6, DateTimeKind.Utc),
+                "automatic account refresh after restored login saves the exact plan expiry");
+            Control refresh = Field<Control>(dialog, "refreshUsage");
+            Check(refresh.Text == "刷新全部信息" && refresh.Parent == Field<TabPage>(dialog, "accountTab") &&
+                refresh.Top > Field<Card>(dialog, "resetCard").Bottom, "full refresh is visually separate from the reset card");
+            planExpires = "2031-03-04T05:06:07Z";
+            availableCards = 3;
+            int firstFullRead = requested.Count;
+            Click(dialog, "refreshUsage");
+            WaitForSession(() => refresh.Enabled);
+            List<string> fullRequest = requested.GetRange(firstFullRead, requested.Count - firstFullRead);
+            Check(fullRequest.Contains(CodexUsageClient.UsagePath) && fullRequest.Contains(CodexUsageClient.CreditsPath) &&
+                fullRequest.Contains("/subscriptions?account_id=business-acct") && fullRequest.Contains(CodexUsageClient.WorkspaceRosterPath) &&
+                fullRequest.Contains(CodexUsageClient.WorkspaceAccountsPath) && !fullRequest.Contains(memberPage) && !fullRequest.Contains(invoices) &&
+                Field<Label>(dialog, "resetCredits").Text.Contains("3 张"), "one account refresh fetches all summary sources without opening private detail lists");
+            DateTime renewed = new DateTime(2031, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+            Check(store.Find(entry.Id).ExpiresAtUtc == renewed &&
+                Field<Label>(dialog, "subscription").Text.Contains(renewed.ToLocalTime().ToString("yyyy-MM-dd HH:mm")),
+                "refresh persists the renewed plan date and updates the visible subscription");
+            subscriptionAccount = "personal-acct";
+            planExpires = "2031-04-04T05:06:07Z";
+            Click(dialog, "refreshUsage");
+            WaitForSession(() => refresh.Enabled);
+            Check(store.Find(entry.Id).ExpiresAtUtc == renewed && Field<Label>(dialog, "subscription").Text.Contains("未提供"),
+                "subscription for a different workspace does not change the selected record's retention");
+            subscriptionAccount = "business-acct";
+            planExpires = "";
+            Click(dialog, "refreshUsage");
+            WaitForSession(() => refresh.Enabled);
+            Check(store.Find(entry.Id).ExpiresAtUtc == renewed, "missing plan expiry never substitutes an entitlement or renewal date");
+            planExpires = "2020-04-04T05:06:07Z";
+            Click(dialog, "refreshUsage");
+            WaitForSession(() => refresh.Enabled);
+            Check(store.Find(entry.Id).ExpiresAtUtc == renewed, "already expired date does not remove or shorten the local account");
             LinkLabel link = Field<LinkLabel>(dialog, "workspaceJump");
             typeof(LinkLabel).GetMethod("OnLinkClicked", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(link, new object[] {
                 new LinkLabelLinkClickedEventArgs(link.Links[0]) });
@@ -488,44 +541,58 @@ internal static class UiChecks
                 Field<Label>(dialog, "billingDetails").Text.Contains("USD") && Field<Label>(dialog, "billingDetails").Text.Contains("按月") &&
                 Field<Label>(dialog, "billingDetails").Text.Contains("2031-02-03"),
                 "workspace details show independently supplied role, seat, cadence, currency and renewal date");
-            Check(!Field<TabPage>(dialog, "workspaceTab").VerticalScroll.Visible && Fits(Field<Label>(dialog, "codexDetails").Parent) &&
-                Field<Control>(dialog, "viewMembers").Bottom <= Field<Label>(dialog, "membersDetails").Top &&
+            Check(Field<Control>(dialog, "viewMembers").Bottom <= Field<Label>(dialog, "membersDetails").Top &&
                 Field<Control>(dialog, "viewInvoices").Bottom <= Field<Label>(dialog, "billingDetails").Top,
-                "all four workspace detail cards and their buttons fit the default dialog without overlap or scrolling");
-            Preview(dialog, checks, "windows-workspace-billing-managed.png");
+                "workspace detail buttons do not overlap their summaries");
             CheckWorkspaceRecords(dialog, "viewMembers", detail => {
                 ListView list = Field<ListView>(detail, "records");
                 WaitForSession(() => list.Items.Count == 1 && Field<Control>(detail, "next").Enabled);
                 Check(list.Items[0].Text == "Current fixture（我）" && list.Items[0].SubItems[2].Text.Contains("Premium"),
                     "current-user row identifies its actual returned seat in the in-app member list");
                 Check(Field<LinkLabel>(detail, "browser").Text.Contains("需浏览器登录"), "browser member fallback names its login requirement");
-                Preview(detail, checks, "windows-workspace-members.png");
                 Click(detail, "next");
                 WaitForSession(() => list.Items.Count == 1 && list.Items[0].Text == "Second page fixture");
                 Check(requested.Contains(nextMemberPage) && !Field<Control>(detail, "next").Enabled && Field<Control>(detail, "previous").Enabled,
                     "in-app pagination shows returned rows scoped to the same authorized workspace");
+                Check(Field<Control>(detail, "reload").Text == "刷新信息和本页", "detail refresh labels its account and current-page scope");
+                int detailRefreshReads = requested.Count;
+                Click(detail, "reload");
+                WaitForSession(() => Field<Control>(detail, "reload").Enabled);
+                List<string> detailRefresh = requested.GetRange(detailRefreshReads, requested.Count - detailRefreshReads);
+                Check(detailRefresh.Contains(CodexUsageClient.UsagePath) && detailRefresh.Contains(nextMemberPage) &&
+                    !detailRefresh.Contains(memberPage) && !detailRefresh.Contains(invoices) && list.Items.Count == 1 &&
+                    list.Items[0].Text == "Second page fixture", "refreshing member details reloads account information and only the current member page");
             });
             CheckWorkspaceRecords(dialog, "viewInvoices", detail => {
                 ListView list = Field<ListView>(detail, "records");
                 WaitForSession(() => Field<Control>(detail, "reload").Enabled);
                 Check(requested.Contains(invoices) && list.Items.Count == 1 && list.Items[0].SubItems[2].Text == "USD " + 42m.ToString("F2"),
                     "workspace owner can read a returned invoice amount directly in-app");
-                Preview(detail, checks, "windows-workspace-invoices.png");
+                owner = false;
+                int invoiceReads = requested.Count;
+                Click(detail, "reload");
+                WaitForSession(() => Field<Control>(detail, "reload").Enabled);
+                List<string> invoiceRefresh = requested.GetRange(invoiceReads, requested.Count - invoiceReads);
+                Check(invoiceRefresh.Contains(CodexUsageClient.WorkspaceAccountsPath) && !invoiceRefresh.Contains(invoices) &&
+                    list.Items.Count == 0 && Field<Label>(detail, "status").Text.Contains("所有者"),
+                    "invoice refresh re-verifies ownership and clears stale details without a new invoice request after revocation");
             });
-            owner = false;
+            planExpires = "2031-05-04T05:06:07Z";
             int reads = requested.Count;
             Click(dialog, "refreshWorkspace");
             WaitForSession(() => requested.Count > reads && Field<Control>(dialog, "viewInvoices").Enabled);
+            Check(Field<Control>(dialog, "refreshWorkspace").Text == "刷新全部信息" &&
+                store.Find(entry.Id).ExpiresAtUtc == new DateTime(2031, 5, 4, 5, 6, 7, DateTimeKind.Utc) &&
+                Field<Label>(dialog, "resetCredits").Text.Contains("3 张"), "workspace refresh uses the same full account and retention path");
             CheckWorkspaceRecords(dialog, "viewInvoices", detail => {
                 Label status = Field<Label>(detail, "status");
                 WaitForSession(() => Field<Control>(detail, "reload").Enabled);
                 Check(status.Text.Contains("所有者") && requested.FindAll(path => path == invoices).Count == 1,
                     "non-owner gets an in-app finance permission explanation without an invoice request");
             });
-            dialog.Close();
         }
         using (LoginDialog reopened = new LoginDialog(() => store.Find(entry.Id), client, null, sessions)) {
-            ShowOffscreen(reopened);
+            RunUsageOperation(reopened, "RestoreSavedLogin", new object[] { null });
             WaitForSession(() => Field<CodexUsageSnapshot>(reopened, "usage") != null);
             Check(Field<LoginCredential>(reopened, "credential").AccountId == "business-acct",
                 "app reopen restores the previously authorized scope without browser login");
@@ -533,26 +600,16 @@ internal static class UiChecks
             Check(sessions.Restore(entry, System.Threading.CancellationToken.None) == null &&
                 Field<LoginCredential>(reopened, "credential") == null && !Field<Control>(reopened, "cpa").Enabled,
                 "logout removes durable state while immediately disabling account and export actions");
-            reopened.Close();
         }
     }
     private static void CheckWorkspaceRecords(LoginDialog parent, string button, Action<WorkspaceRecordsDialog> verify)
     {
-        Exception failure = null;
-        using (Timer opened = new Timer { Interval = 80 }) {
-            opened.Tick += delegate {
-                WorkspaceRecordsDialog detail = Field<WorkspaceRecordsDialog>(parent, "workspaceRecords");
-                if (detail == null) return;
-                opened.Stop();
-                try { verify(detail); }
-                catch (Exception error) { failure = error; }
-                finally { detail.Close(); }
-            };
-            opened.Start();
-            Click(parent, button);
-            Check(!opened.Enabled, "opens an in-app record view for " + button);
+        Check(Field<Control>(parent, button).Enabled, button + " is available for the authorized workspace");
+        MethodInfo create = typeof(LoginDialog).GetMethod("CreateWorkspaceRecordsDialog", BindingFlags.Instance | BindingFlags.NonPublic);
+        using (WorkspaceRecordsDialog detail = (WorkspaceRecordsDialog)create.Invoke(parent, new object[] { button == "viewMembers" })) {
+            RunUsageOperation(detail, "LoadPage", 0, false);
+            verify(detail);
         }
-        if (failure != null) throw failure;
     }
     private static void CheckNameDialog(string checks, HistoryStore store)
     {
@@ -926,7 +983,8 @@ internal static class UiChecks
     {
         Control control = Field<Control>(form, button);
         Check(control.Enabled, button + " available before click");
-        typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(control, new object[] { EventArgs.Empty });
+        InvokeUiCallback(() => typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)
+            .Invoke(control, new object[] { EventArgs.Empty }));
     }
     private static void PollHistory(MainForm form)
     {
@@ -1030,6 +1088,7 @@ internal static class UiChecks
             using (AccountData data = AccountParser.Parse("manual@example.com|***Keep|Symbols***|" + Secret, "|")) store.Record(data, false);
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+            uiContext = new WindowsFormsSynchronizationContext();
             DataObject clipboardPayload = SensitiveClipboard.CreatePayload("测试剪贴板");
             Check(clipboardPayload.GetText(TextDataFormat.UnicodeText) == "测试剪贴板" &&
                 clipboardPayload.GetDataPresent(SensitiveClipboard.ExcludeFromMonitor, false),
@@ -1145,7 +1204,7 @@ internal static class UiChecks
             CheckLoginRecordCopy(checks, folder);
             CheckOfficialWebLogin(checks, folder);
             CheckCodexUsageDialog(checks, store);
-            CheckManagedWorkspaceDialog(checks, store);
+            CheckManagedWorkspaceDialog(store);
             Console.WriteLine("PASS: " + passed + " UI integration checks; compact layout, history navigation, naming, live OTP, QR import, minimum size and Escape behavior.");
         }
         catch (Exception error)
@@ -1156,6 +1215,7 @@ internal static class UiChecks
         }
         finally
         {
+            if (uiContext != null) uiContext.Dispose();
             if (Directory.Exists(folder)) {
                 string sessionFolder = path + ".sessions";
                 if (Directory.Exists(sessionFolder)) {

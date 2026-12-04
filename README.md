@@ -1,15 +1,15 @@
 # 账号验证管家
 
-离线拆分账号、密码和 2FA 密钥，显示实时验证码，支持复制和加密保存。Windows 和 Android 的当前版本为 **1.10.4**。在“账号信息与登录”可直接复制所选记录的账号、密码或验证码。[1.10.4 发布说明](docs/v1.10.4发布说明.md)
+离线拆分账号、密码和 2FA 密钥，显示实时验证码，支持复制和加密保存。Windows 和 Android 的当前版本为 **1.10.5**。在“账号信息与登录”可一键刷新当前账号详情，按服务端套餐到期时间同步保存期限，并复制所选记录的账号、密码或验证码。[1.10.5 发布说明](docs/v1.10.5发布说明.md)
 
 Windows 源码在仓库根目录，Android 源码在 `android/`。可通过 `./verify.ps1` 验证两端，开发时可加 `-Qa` 构建独立的 Android 测试包。Android 工具链配置见 `local-build.example.psd1`。[项目接手与两端差异](docs/项目接手.md)
 
-**Android 1.10.2 和 1.10.3 可覆盖升级。1.10.1 或更早版本须先备份。** 1.10.4 沿用同一发布证书。使用更早版本时，请先导出密码加密的 `.avmx`，确认备份可读，然后卸载旧版、安装 1.10.4 并导入。卸载会删除本机历史。包含手动添加账号的备份需要 1.10.3 或更高版本。[完整迁移步骤与证书指纹](docs/v1.10.4发布说明.md#android-安装与升级)
+**Android 1.10.2、1.10.3 和 1.10.4 可覆盖升级。1.10.1 或更早版本须先备份。** 1.10.5 沿用同一发布证书。使用更早版本时，请先导出密码加密的 `.avmx`，确认备份可读，然后卸载旧版、安装 1.10.5 并导入。卸载会删除本机历史。包含手动添加账号的备份需要 1.10.3 或更高版本。[完整迁移步骤与证书指纹](docs/v1.10.5发布说明.md#android-安装与升级)
 
 | 平台 | 下载 | 文档 |
 | --- | --- | --- |
-| Windows 10 / 11 | [Windows v1.10.4 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.4/AccountVerificationManager-v1.10.4-win-portable.zip) | [Windows 使用说明](使用说明.txt) |
-| Android 8.0+ | [Android v1.10.4 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.4/AccountVerificationManager-android-v1.10.4.apk) | [Android 构建与使用说明](android/README.md) |
+| Windows 10 / 11 | [Windows v1.10.5 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.5/AccountVerificationManager-v1.10.5-win-portable.zip) | [Windows 使用说明](使用说明.txt) |
+| Android 8.0+ | [Android v1.10.5 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.5/AccountVerificationManager-android-v1.10.5.apk) | [Android 构建与使用说明](android/README.md) |
 
 ## 账号信息与用量
 
@@ -21,7 +21,9 @@ Windows 源码在仓库根目录，Android 源码在 `android/`。可通过 `./v
 
 使用 Google 登录的账号可只保存服务方的登录邮箱。ChatGPT 手机号记录可只保存含国际区号的号码，密码可以留空。手机号记录需要授权返回匹配的已验证号码。若授权只返回邮箱，可先在 ChatGPT 绑定并验证邮箱，再使用对应的邮箱记录完成登录。
 
-在 Windows 的账号记录卡片上点击“账号信息与登录”。Android 用户可从该记录的“管理”菜单打开同名入口。完成官方网页授权后，可查看当前授权账号或工作区的套餐类型、套餐到期日期、5 小时和一周的剩余用量及重置倒计时，以及可用的用量重置卡。需要最新用量时点击“刷新”。套餐到期日期和两个用量窗口由服务端分别提供。
+在 Windows 的账号记录卡片上点击“账号信息与登录”。Android 用户可从该记录的“管理”菜单打开同名入口。完成官方网页授权后，可查看当前授权账号或工作区的套餐类型、套餐到期日期、5 小时和一周的剩余用量及重置倒计时，以及可用的用量重置卡。点击“刷新全部信息”可重新读取套餐、用量、重置卡、工作空间、成员角色和账单摘要。成员名单和发票可在对应的详情窗口刷新。
+
+服务端返回未来的套餐到期时间时，应用会将当前账号记录的保存期限设到该时刻。未返回到期时间、返回的日期已过，或查询失败时，账号继续使用已有的保存期限。
 
 账号信息页显示当前授权工作空间的名称、可复制的 ID、访问状态、本人角色和已分配席位。角色或席位缺失时，应用可按授权邮箱查询本人。Windows 的“查看成员”及 Android 的“查看成员与席位”可在应用内按页显示有权限读取的成员、角色和席位。订阅区显示服务端提供的开始和到期日期、工作空间权益到期、计费周期、自动续费、下次续订、欠费状态和宽限期。Codex 区域分别显示额外额度和重置卡，受限时可查看服务端返回的原因。
 
@@ -101,7 +103,7 @@ Android 已恢复防截图、录屏与最近任务预览保护，复制内容标
 
 Android 原生应用位于 [`android/`](android/)，支持 Android 8.0 及以上，无需 Root。解析和验证码离线运行，官方网页登录按需联网。一次性系统自动填充需 Android 12 及以上，Android 8 至 11 可使用手动网页登录。应用支持更换 2FA、历史命名、拍照与上传二维码图片，并智能识别账号记录、纯 2FA 密钥和 Authenticator URI。URI 支持 SHA1/SHA256/SHA512、6/8 位及自定义周期。最近十条历史记录使用 Android Keystore 与 AES-256-GCM 在本机加密保存。
 
-- [Android v1.10.4 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.4/AccountVerificationManager-android-v1.10.4.apk) · [Android 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/android-v1.10.4)
+- [Android v1.10.5 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.5/AccountVerificationManager-android-v1.10.5.apk) · [Android 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/android-v1.10.5)
 - [Android 项目说明](android/README.md) · [功能对应](android/docs/项目理解与功能对应.md) · [验证报告](android/docs/验证报告.md)
 - 1.10.0 验证：64 项单元测试、164 项真机回归检查通过，发布版 Lint 无错误。Windows 4,409 项检查与 OpenAI 真实登录、双格式导出通过；详情见 [登录与文件生成](docs/v1.10.0登录与文件生成.md)。
 - 本机 DPAPI 密文不能直接复制到 Android；1.9.0 可通过密码加密导出文件互导 TOTP 记录。卸载会删除手机本地历史。
@@ -112,15 +114,15 @@ Android 原生应用位于 [`android/`](android/)，支持 Android 8.0 及以上
 
 ## Windows 桌面版
 
-Windows v1.10.4 的智能解析功能与构建说明。
+Windows v1.10.5 的智能解析功能与构建说明。
 
 一个在 Windows 本机运行的账号信息整理与 2FA 智能解析工具。自动识别整条账号记录、纯 Base32 密钥和 Authenticator URI（`otpauth://`），生成对应的验证码并分项复制。
 
-[Windows v1.10.4 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.4/AccountVerificationManager-v1.10.4-win-portable.zip) · [详细使用说明](./使用说明.txt)
+[Windows v1.10.5 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.5/AccountVerificationManager-v1.10.5-win-portable.zip) · [详细使用说明](./使用说明.txt)
 
 ## 使用
 
-1. 从 [Windows v1.10.4 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/v1.10.4) 下载便携压缩包并解压。
+1. 从 [Windows v1.10.5 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/v1.10.5) 下载便携压缩包并解压。
 2. 解压，双击 **账号验证管家.exe**，无需安装或管理员权限。
 3. 粘贴账号记录、纯密钥或 URI，点击 **识别并生成**；也可以点击 **粘贴并解析**，或按 `Ctrl+Enter`。
 4. 点击字段旁的复制按钮，复制账号、密码、密钥或当前验证码。

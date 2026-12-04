@@ -21,6 +21,7 @@ namespace AccountSplit2FA
         private readonly Func<HistoryEntry> current;
         private readonly Action<string> openOfficialPage;
         private readonly Action<string> writeRecordClipboard;
+        private readonly Action<HistoryEntry, DateTime> saveSubscriptionExpiration;
         private readonly ComboBox mode;
         private readonly Label feedback, recordAccount, recordCopyNotice;
         private readonly TextBox callback;
@@ -62,10 +63,12 @@ namespace AccountSplit2FA
         private Guid? pendingResetRequest;
         private string pendingResetCard;
         public LoginDialog(Func<HistoryEntry> current) : this(current, new CodexUsageClient()) { }
-        public LoginDialog(Func<HistoryEntry> current, LoginSessionStore sessions) : this(current, new CodexUsageClient(), null, sessions) { }
+        public LoginDialog(Func<HistoryEntry> current, LoginSessionStore sessions, Action<HistoryEntry, DateTime> saveSubscriptionExpiration)
+            : this(current, new CodexUsageClient(), null, sessions, saveSubscriptionExpiration: saveSubscriptionExpiration) { }
 
         internal LoginDialog(Func<HistoryEntry> current, CodexUsageClient usageClient, Func<string, bool> confirmReset = null,
-            LoginSessionStore sessions = null, Action<string> openOfficialPage = null, Action<string> writeRecordClipboard = null) {
+            LoginSessionStore sessions = null, Action<string> openOfficialPage = null, Action<string> writeRecordClipboard = null,
+            Action<HistoryEntry, DateTime> saveSubscriptionExpiration = null) {
             this.current = delegate {
                 try {
                     HistoryEntry entry = current();
@@ -74,6 +77,7 @@ namespace AccountSplit2FA
             };
             this.openOfficialPage = openOfficialPage ?? (address => Process.Start(new ProcessStartInfo(address) { UseShellExecute = true }));
             this.writeRecordClipboard = writeRecordClipboard ?? SensitiveClipboard.Write;
+            this.saveSubscriptionExpiration = saveSubscriptionExpiration;
             this.usageClient = usageClient;
             this.sessions = sessions;
             this.confirmReset = confirmReset ?? (message => MessageBox.Show(this, message, "使用重置卡", MessageBoxButtons.YesNo,
@@ -153,11 +157,11 @@ namespace AccountSplit2FA
 
             resetCard = AddCard(accountTab, 14, 235, 542, 86, Theme.Sage);
             resetCredits = AddLabel(resetCard, "", new Rectangle(18, 7, 506, 28), Theme.Ink);
-            refreshUsage = new ActionButton { Text = "刷新", AccessibleName = "刷新账号信息", Kind = ButtonKind.Secondary, Bounds = new Rectangle(18, 41, 112, 36) };
-            refreshUsage.Click += async delegate { await RefreshUsage(); }; resetCard.Controls.Add(refreshUsage);
-            useResetCredit = new ActionButton { Text = "使用重置卡", AccessibleName = "使用重置卡", Kind = ButtonKind.Primary, Bounds = new Rectangle(142, 41, 164, 36) };
+            useResetCredit = new ActionButton { Text = "使用重置卡", AccessibleName = "使用重置卡", Kind = ButtonKind.Secondary, Bounds = new Rectangle(18, 41, 164, 36) };
             useResetCredit.Click += async delegate { await UseResetCredit(); }; resetCard.Controls.Add(useResetCredit);
-            usageNotice = AddLabel(accountTab, "", new Rectangle(24, 327, 522, 38), Theme.Muted);
+            refreshUsage = new ActionButton { Text = "刷新全部信息", AccessibleName = "刷新全部信息", Kind = ButtonKind.Primary, Bounds = new Rectangle(404, 329, 152, 36) };
+            refreshUsage.Click += async delegate { await RefreshUsage(); }; accountTab.Controls.Add(refreshUsage);
+            usageNotice = AddLabel(accountTab, "", new Rectangle(24, 327, 366, 38), Theme.Muted);
             usageNotice.Font = Theme.Font(9, FontStyle.Regular);
 
             Card workspaceCard = AddCard(workspaceTab, 14, 12, 526, 106, Theme.Lavender);
@@ -167,7 +171,7 @@ namespace AccountSplit2FA
             workspaceStatus = AddLabel(workspaceCard, "", new Rectangle(18, 59, 338, 20), Theme.Muted);
             workspaceNotice = AddLabel(workspaceCard, "", new Rectangle(18, 79, 490, 20), Theme.Muted);
             workspaceStatus.Font = workspaceNotice.Font = subscription.Font;
-            refreshWorkspace = new ActionButton { Text = "刷新工作空间", Kind = ButtonKind.Primary, Bounds = new Rectangle(376, 10, 132, 31) };
+            refreshWorkspace = new ActionButton { Text = "刷新全部信息", Kind = ButtonKind.Primary, Bounds = new Rectangle(376, 10, 132, 31) };
             refreshWorkspace.Click += async delegate { await RefreshUsage(); };
             copyWorkspace = new ActionButton { Text = "复制工作空间 ID", Kind = ButtonKind.Secondary, Bounds = new Rectangle(376, 48, 132, 31) };
             copyWorkspace.Click += delegate { CopyWorkspaceId(); };
@@ -383,13 +387,14 @@ namespace AccountSplit2FA
             }
             resetCredits.Text = "重置卡  ·  " + cards;
             bool idle = signedIn && usageRequest == null;
-            refreshUsage.Enabled = sessionRequest == null && (idle || (sessionRecord != null && !localLogoutPending && usageRequest == null));
+            bool canRefresh = sessionRequest == null && (idle || (sessionRecord != null && !localLogoutPending && usageRequest == null));
+            refreshUsage.Enabled = canRefresh;
             useResetCredit.Text = pendingResetRequest.HasValue ? "重试同一重置请求" : "使用重置卡";
             useResetCredit.AccessibleName = useResetCredit.Text;
             useResetCredit.Enabled = idle && sessionRequest == null && (pendingResetRequest.HasValue || (usage != null && usage.CanRedeem(now)));
             cpa.Enabled = sub.Enabled = credential != null && credential.Expires > now && credential.CanExport && sessionRequest == null;
             signOut.Enabled = sessionRequest == null && (credential != null || sessionRecord != null);
-            UpdateWorkspaceDetails();
+            UpdateWorkspaceDetails(canRefresh);
         }
         private static string DisplayDate(DateTime? value, string format = "yyyy-MM-dd HH:mm")
         {
@@ -407,6 +412,7 @@ namespace AccountSplit2FA
             identityCard.Height += offset;
             quotas.Top += offset;
             resetCard.Top += offset;
+            refreshUsage.Top += offset;
             usageNotice.Top += offset;
         }
         private void OpenWorkspaceRecords(bool members)
@@ -421,11 +427,19 @@ namespace AccountSplit2FA
         }
         private WorkspaceRecordsDialog CreateWorkspaceRecordsDialog(bool members)
         {
-            LoginCredential target = credential;
-            CodexWorkspace workspace = usage == null ? null : usage.Workspace;
-            if (workspace != null && workspace.Id != target.AccountId) workspace = null;
-            return new WorkspaceRecordsDialog(members, delegate { return ReferenceEquals(credential, target) && CredentialIsCurrent(); },
-                (offset, cancellation) => ReadWorkspaceRecords(members, target, workspace, offset, cancellation));
+            int stamp = generation;
+            string accountId = credential.AccountId;
+            Func<bool> isCurrent = () => !IsDisposed && !Disposing && generation == stamp && credential != null &&
+                credential.AccountId == accountId && CredentialIsCurrent();
+            return new WorkspaceRecordsDialog(members, isCurrent, async (offset, refreshSummary, cancellation) => {
+                CodexUsageSnapshot previousUsage = usage;
+                if (refreshSummary) await RefreshUsage();
+                cancellation.ThrowIfCancellationRequested();
+                if (!isCurrent()) return null;
+                LoginCredential target = credential;
+                CodexWorkspace workspace = usage == null || (refreshSummary && ReferenceEquals(usage, previousUsage)) ? null : usage.Workspace;
+                return await Task.Run(() => ReadWorkspaceRecords(members, target, workspace, offset, cancellation), cancellation);
+            });
         }
         private WorkspaceRecordPage ReadWorkspaceRecords(bool members, LoginCredential target, CodexWorkspace workspace, int offset,
             CancellationToken cancellation)
@@ -452,16 +466,17 @@ namespace AccountSplit2FA
             if (!String.IsNullOrWhiteSpace(value.CodexCreditBalance)) return value.CodexCreditBalance;
             return Decision(value.HasCodexCredits, "有可用额度", "无可用额度");
         }
-        private void UpdateWorkspaceDetails()
+        private void UpdateWorkspaceDetails(bool canRefresh)
         {
             LoginCredential target = credential;
             bool signedIn = target != null && target.Expires > DateTime.UtcNow;
             CodexUsageSnapshot snapshot = signedIn ? usage : null;
             CodexWorkspace active = snapshot == null ? null : snapshot.Workspace;
             if (active != null && active.Id != target.AccountId) active = null;
-            refreshWorkspace.Enabled = refreshUsage.Enabled;
-            copyWorkspace.Enabled = signedIn && !String.IsNullOrEmpty(target.AccountId);
-            viewMembers.Enabled = viewInvoices.Enabled = copyWorkspace.Enabled && usageRequest == null && sessionRequest == null;
+            bool canReadWorkspace = signedIn && !String.IsNullOrEmpty(target.AccountId);
+            refreshWorkspace.Enabled = canRefresh;
+            copyWorkspace.Enabled = canReadWorkspace;
+            viewMembers.Enabled = viewInvoices.Enabled = canReadWorkspace && usageRequest == null && sessionRequest == null;
             workspaceName.Text = signedIn ? "名称 · " + Provided(active == null ? null : active.Name) : "登录 ChatGPT 后查看当前工作空间。";
             workspaceStatus.Text = signedIn ? "工作空间 ID · " + Provided(target.AccountId) : "";
             string liveStatus = active == null ? "未提供" : active.IsDeactivated == true ? "已停用" :
@@ -525,6 +540,7 @@ namespace AccountSplit2FA
             }
             int stamp = generation; LoginCredential target = credential;
             if (!StillCurrent(stamp, target)) return;
+            HistoryEntry record = current();
             bool retry = false;
             CancellationTokenSource request = new CancellationTokenSource();
             usageRequest = request; UpdateUsageControls(); SetUsageNotice("正在读取官方账号信息…", false);
@@ -533,6 +549,15 @@ namespace AccountSplit2FA
                 CodexUsageSnapshot result = await Task.Run(() => usageClient.Refresh(target, request.Token));
                 if (!StillCurrent(stamp, target)) return;
                 usage = result; ShowRefreshedUsage();
+                DateTime? planExpiration = result.SubscriptionUntilUtc;
+                if (saveSubscriptionExpiration != null && result.ReadSubscription && planExpiration > DateTime.UtcNow && record != null &&
+                    record.ExpiresAtUtc != planExpiration) {
+                    try { saveSubscriptionExpiration(record, planExpiration.Value); }
+                    catch (Exception error) {
+                        if (!MainForm.HistoryFailure(error)) throw;
+                        SetUsageNotice(usageNotice.Text + " 本机保留时间保存失败。", true);
+                    }
+                }
             } catch (OperationCanceledException) { }
             catch (UnauthorizedAccessException) {
                 if (StillCurrent(stamp, target)) {
@@ -825,7 +850,7 @@ namespace AccountSplit2FA
         private const int MemberPageSize = 25;
         private readonly bool members;
         private readonly Func<bool> isCurrent;
-        private readonly Func<int, CancellationToken, WorkspaceRecordPage> readPage;
+        private readonly Func<int, bool, CancellationToken, Task<WorkspaceRecordPage>> readPage;
         private readonly ListView records;
         private readonly Label status;
         private readonly ActionButton previous, next, reload;
@@ -833,7 +858,7 @@ namespace AccountSplit2FA
         private CancellationTokenSource request;
         private int offset;
 
-        public WorkspaceRecordsDialog(bool members, Func<bool> isCurrent, Func<int, CancellationToken, WorkspaceRecordPage> readPage)
+        public WorkspaceRecordsDialog(bool members, Func<bool> isCurrent, Func<int, bool, CancellationToken, Task<WorkspaceRecordPage>> readPage)
         {
             this.members = members; this.isCurrent = isCurrent; this.readPage = readPage;
             Text = members ? "工作空间成员与席位" : "工作空间发票";
@@ -858,10 +883,10 @@ namespace AccountSplit2FA
             Controls.Add(status);
             previous = MakeButton("上一页", 16, 84); previous.Visible = members;
             next = MakeButton("下一页", 108, 84); next.Visible = members;
-            reload = MakeButton("刷新", members ? 200 : 16, 84);
+            reload = MakeButton("刷新信息和本页", members ? 200 : 16, 144);
             previous.Click += async delegate { await LoadPage(Math.Max(0, offset - MemberPageSize)); };
             next.Click += async delegate { await LoadPage(offset + MemberPageSize); };
-            reload.Click += async delegate { await LoadPage(offset); };
+            reload.Click += async delegate { await LoadPage(offset, refreshSummary: true); };
             browser = new LinkLabel { Text = "在浏览器打开（需浏览器登录）", Bounds = new Rectangle(291, 326, 249, 28),
                 Font = Theme.Font(9, FontStyle.Regular), LinkColor = Theme.Accent, ActiveLinkColor = Theme.Navy,
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Right, TextAlign = ContentAlignment.MiddleRight };
@@ -877,7 +902,7 @@ namespace AccountSplit2FA
             return button;
         }
 
-        private async Task LoadPage(int position)
+        private async Task LoadPage(int position, bool refreshSummary = false)
         {
             if (request != null) return;
             if (!isCurrent()) { ShowInvalidSession(); return; }
@@ -887,9 +912,9 @@ namespace AccountSplit2FA
             CancellationTokenSource pending = new CancellationTokenSource();
             request = pending;
             try {
-                WorkspaceRecordPage page = await Task.Run(() => readPage(position, pending.Token));
+                WorkspaceRecordPage page = await readPage(position, refreshSummary, pending.Token);
                 if (IsDisposed || Disposing || pending.IsCancellationRequested) return;
-                if (!isCurrent()) { ShowInvalidSession(); return; }
+                if (page == null || !isCurrent()) { ShowInvalidSession(); return; }
                 offset = position;
                 PresentPage(page);
             } catch (OperationCanceledException) { }

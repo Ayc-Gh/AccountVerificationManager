@@ -62,6 +62,21 @@ public final class HistoryModel {
         }
         throw new IllegalArgumentException("记录已到期或被移除，请刷新历史。");
     }
+
+    public static List<HistoryEntry> syncSubscriptionExpiry(List<HistoryEntry> current, HistoryEntry expected,
+                                                            long expires, long now) {
+        if (expires <= now || expires == expected.expiresAt) return current;
+        for (int index = 0; index < current.size(); index++) {
+            HistoryEntry entry = current.get(index);
+            if (entry.id.equals(expected.id) && !entry.expired(now) && entry.expiresAt == expected.expiresAt
+                    && entry.authorizationBinding().equals(expected.authorizationBinding())) {
+                List<HistoryEntry> next = new ArrayList<>(current);
+                next.set(index, entry.withManagement(expires, entry.pinned));
+                return next;
+            }
+        }
+        return current;
+    }
     public static List<HistoryEntry> rename(List<HistoryEntry> old, String id, String value) {
         String name = HistoryEntry.normalizeName(value);
         List<HistoryEntry> next = new ArrayList<>(old);

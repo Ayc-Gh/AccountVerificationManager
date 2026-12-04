@@ -57,7 +57,11 @@ public final class LoginActivity extends Activity implements LoginFlow.Listener 
     private AlertDialog workspaceDetails;
     private OAuthLogin.Credential workspaceDetailsGrant;
     private AccountDashboard.Request workspaceDetailsRequest;
-    private record DetailPane(ScrollView scroll,LinearLayout rows,TextView status,Button previous,Button next) {}
+    private DetailPane workspaceDetailsPane;
+    private int workspaceDetailsOffset;
+    private boolean workspaceDetailsRefreshing;
+    private record DetailPane(LoginFlow owner,boolean billing,ScrollView scroll,TextView summary,
+                              LinearLayout rows,TextView status,Button refresh,Button previous,Button next) {}
     private DashboardUsageBar fiveHoursBar,sevenDaysBar;
     private Button dashboardRefresh,dashboardReset;
     private String recordId;
@@ -412,6 +416,11 @@ public final class LoginActivity extends Activity implements LoginFlow.Listener 
         dashboardPanel.setTag("account-dashboard");
         content.addView(dashboardPanel,spaced(0));
 
+        dashboardRefresh=button(dashboardPanel,getString(R.string.login_dashboard_refresh),this::refreshAccountInformation);
+        dashboardRefresh.setTag("account-refresh");
+        dashboardStatus=dashboardLine(dashboardPanel,"account-state",13,colors.muted);
+        dashboardStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+
         LinearLayout planCard=card(dashboardPanel,colors.tint,0);
         TextView caption=dashboardLine(planCard,null,13,colors.onTint);
         caption.setText(R.string.login_dashboard_plan_label);
@@ -448,10 +457,6 @@ public final class LoginActivity extends Activity implements LoginFlow.Listener 
         LinearLayout actions=card(dashboardPanel,colors.surface,12);
         dashboardCredits=dashboardLine(actions,"account-credits",15,colors.ink);
         dashboardCredits.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
-        dashboardStatus=dashboardLine(actions,"account-state",13,colors.muted);
-        dashboardStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        dashboardRefresh=button(actions,getString(R.string.login_dashboard_refresh),()->{if(flow!=null)flow.refreshDashboard();});
-        dashboardRefresh.setTag("account-refresh");
         dashboardReset=button(actions,getString(R.string.login_dashboard_reset),this::confirmReset);
         dashboardReset.setTag("account-reset");styleButton(dashboardReset,true);
     }
@@ -508,7 +513,10 @@ public final class LoginActivity extends Activity implements LoginFlow.Listener 
     private void renderDashboard() {
         LoginFlow owner=flow;
         OAuthLogin.Credential credential=owner==null?null:owner.credential;
-        if(workspaceDetails!=null && (credential==null || workspaceDetailsGrant!=credential || credential.expires<=System.currentTimeMillis()))
+        if(workspaceDetails!=null && (credential==null || workspaceDetailsPane==null || workspaceDetailsGrant==null
+                || owner!=workspaceDetailsPane.owner()
+                || !credential.accountId.equals(workspaceDetailsGrant.accountId)
+                || !workspaceDetailsRefreshing && (workspaceDetailsGrant!=credential || credential.expires<=System.currentTimeMillis())))
             workspaceDetails.dismiss();
         if (credential==null) {
             dashboardPanel.setVisibility(View.GONE);
@@ -525,6 +533,7 @@ public final class LoginActivity extends Activity implements LoginFlow.Listener 
         dashboardSummary.setVisibility(View.GONE);
         dashboardPanel.setVisibility(View.VISIBLE);
         AccountDashboard.Snapshot data=owner.dashboardFor(credential);
+        updateWorkspaceDetails(owner,credential,data);
         long now=System.currentTimeMillis();
         String unknown=getString(R.string.login_dashboard_unknown);
         boolean busy=owner.dashboardBusy();
@@ -751,23 +760,11 @@ public final class LoginActivity extends Activity implements LoginFlow.Listener 
         boolean workspacePlan=isWorkspace(plan,workspace);
         if(!billing&&!workspacePlan) { render(); return; }
         cancelDetailRead();
-        List<String> rows=new ArrayList<>();
-        rows.add(getString(R.string.login_dashboard_workspace_current,workspaceName(workspace)));
-        rows.add(getString(R.string.login_dashboard_workspace_id,credential.accountId));
-        if(billing) {
-            rows.add(getString(R.string.login_dashboard_workspace_plan,plan.isEmpty()?getString(R.string.login_dashboard_unknown):displayPlan(plan)));
-            if(workspacePlan) rows.add(getString(R.string.login_dashboard_workspace_subscription_start,dateOrUnknown(account==null?null:account.subscriptionStartsAt())));
-            rows.add(getString(R.string.login_dashboard_expiry,dateOrUnknown(account==null?null:account.subscriptionExpiresAt())));
-            if(workspacePlan) rows.add(getString(R.string.login_dashboard_workspace_entitlement_expiry,dateOrUnknown(account==null?null:account.workspaceEntitlementExpiresAt())));
-            AccountDashboard.Billing available=account==null?null:account.billing();
-            if (available==null) rows.add(getString(R.string.login_dashboard_workspace_billing_unavailable));
-            else rows.addAll(billingDetails(available));
-        } else {
-            rows.add(getString(R.string.login_dashboard_workspace_status,workspaceAccess(workspace)));
-            rows.addAll(workspaceMembership(workspace));
-        }
         LinearLayout content=vertical();
         content.setPadding(dp(24),dp(6),dp(24),dp(14));
+        Button refresh=button(content,getString(R.string.login_dashboard_refresh),this::refreshAccountInformation);
+        refresh.setTag("workspace-details-refresh");
+        refresh.setEnabled(!owner.dashboardBusy());
         Button previous=null,next=null;
         if(!billing) {
             LinearLayout pagination=new LinearLayout(this);
@@ -785,13 +782,16 @@ public final class LoginActivity extends Activity implements LoginFlow.Listener 
         content.addView(scrolling,spaced(0));
         LinearLayout body=vertical();
         scrolling.addView(body);
-        for(String row:rows) dashboardLine(body,null,15,colors.ink).setText(row);
+        TextView detailSummary=dashboardLine(body,null,15,colors.ink);
         title(body,billing?"近期发票":"成员列表",17);
         TextView detailStatus=dashboardLine(body,"workspace-details-network-state",14,colors.muted);
         detailStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         LinearLayout extra=vertical();
         body.addView(extra,spaced(4));
-        DetailPane pane=new DetailPane(scrolling,extra,detailStatus,previous,next);
+        DetailPane pane=new DetailPane(owner,billing,scrolling,detailSummary,extra,detailStatus,refresh,previous,next);
+        workspaceDetailsPane=pane;
+        workspaceDetailsOffset=0;
+        workspaceDetailsRefreshing=false;
         workspaceDetailsGrant=credential;
         workspaceDetails=PrivacyProtection.show(new AlertDialog.Builder(this)
                 .setTitle(billing?R.string.login_dashboard_workspace_billing_title:R.string.login_dashboard_workspace_members_title)
@@ -801,19 +801,84 @@ public final class LoginActivity extends Activity implements LoginFlow.Listener 
                 cancelDetailRead();
                 workspaceDetails=null;
                 workspaceDetailsGrant=null;
+                workspaceDetailsPane=null;
+                workspaceDetailsRefreshing=false;
             }
         });
-        if(billing) {
-            if(workspace==null||!"owner".equals(workspace.role())) {
-                field(detailStatus,workspacePlan?"只有当前工作空间的所有者可以读取近期发票。":"当前授权未提供近期发票。");
-                return;
-            }
-            readInvoiceDetails(owner,credential,workspace,pane);
-        } else readMemberDetails(owner,credential,pane,0);
+        loadWorkspaceDetails(pane,credential,account);
+    }
+
+    private void refreshAccountInformation() {
+        if(flow==null) return;
+        DetailPane pane=workspaceDetailsPane;
+        if(workspaceDetails==null || !workspaceDetails.isShowing() || pane==null) {
+            flow.refreshDashboard();
+            return;
+        }
+        if(pane.owner()!=flow || flow.dashboardBusy() || workspaceDetailsRefreshing) return;
+        workspaceDetailsRefreshing=true;
+        cancelDetailRead();
+        pane.refresh().setEnabled(false);
+        field(pane.summary(),"");
+        pane.rows().removeAllViews();
+        if(!pane.billing()) {
+            pane.previous().setEnabled(false);
+            pane.next().setEnabled(false);
+        }
+        field(pane.status(),"正在刷新全部账号信息…");
+        pane.owner().refreshDashboard();
+    }
+
+    private void updateWorkspaceDetails(LoginFlow owner,OAuthLogin.Credential credential,AccountDashboard.Snapshot account) {
+        DetailPane pane=workspaceDetailsPane;
+        if(pane==null || workspaceDetails==null || !workspaceDetails.isShowing()
+                || pane.owner()!=owner || owner.credential!=credential) return;
+        boolean busy=owner.dashboardBusy();
+        pane.refresh().setEnabled(!busy);
+        if(busy || !workspaceDetailsRefreshing) return;
+        workspaceDetailsRefreshing=false;
+        if(credential.expires<=System.currentTimeMillis()) {
+            workspaceDetails.dismiss();
+            return;
+        }
+        workspaceDetailsGrant=credential;
+        if(account==null || account.readState()!=AccountDashboard.ReadState.READY) {
+            field(pane.status(),owner.dashboardNotice.isEmpty()?getString(R.string.login_dashboard_unavailable):owner.dashboardNotice);
+            return;
+        }
+        loadWorkspaceDetails(pane,credential,account);
+    }
+
+    private void loadWorkspaceDetails(DetailPane pane,OAuthLogin.Credential credential,AccountDashboard.Snapshot account) {
+        String plan=account==null?AccountDashboard.authorizationPlan(credential):account.plan();
+        AccountDashboard.Workspace workspace=currentWorkspace(credential,account);
+        boolean workspacePlan=isWorkspace(plan,workspace);
+        List<String> summary=new ArrayList<>();
+        summary.add(getString(R.string.login_dashboard_workspace_current,workspaceName(workspace)));
+        summary.add(getString(R.string.login_dashboard_workspace_id,credential.accountId));
+        if(pane.billing()) {
+            summary.add(getString(R.string.login_dashboard_workspace_plan,plan.isEmpty()?getString(R.string.login_dashboard_unknown):displayPlan(plan)));
+            if(workspacePlan) summary.add(getString(R.string.login_dashboard_workspace_subscription_start,dateOrUnknown(account==null?null:account.subscriptionStartsAt())));
+            summary.add(getString(R.string.login_dashboard_expiry,dateOrUnknown(account==null?null:account.subscriptionExpiresAt())));
+            if(workspacePlan) summary.add(getString(R.string.login_dashboard_workspace_entitlement_expiry,dateOrUnknown(account==null?null:account.workspaceEntitlementExpiresAt())));
+            AccountDashboard.Billing available=account==null?null:account.billing();
+            if(available==null) summary.add(getString(R.string.login_dashboard_workspace_billing_unavailable));
+            else summary.addAll(billingDetails(available));
+            if(workspace!=null && "owner".equals(workspace.role())) readInvoiceDetails(pane.owner(),credential,workspace,pane);
+            else field(pane.status(),workspacePlan?"只有当前工作空间的所有者可以读取近期发票。":"当前授权未提供近期发票。");
+        } else {
+            summary.add(getString(R.string.login_dashboard_workspace_status,workspaceAccess(workspace)));
+            summary.addAll(workspaceMembership(workspace));
+            if(workspacePlan) readMemberDetails(pane.owner(),credential,pane,workspaceDetailsOffset);
+            else field(pane.status(),"当前授权无法查看工作空间成员列表。");
+        }
+        field(pane.summary(),String.join("\n",summary));
     }
 
     private void cancelDetailRead() {
-        if(workspaceDetailsRequest!=null) workspaceDetailsRequest.cancel();
+        if(workspaceDetailsRequest!=null) {
+            workspaceDetailsRequest.cancel();
+        }
         workspaceDetailsRequest=null;
     }
 
@@ -825,6 +890,7 @@ public final class LoginActivity extends Activity implements LoginFlow.Listener 
     private void readMemberDetails(LoginFlow owner,OAuthLogin.Credential grant,DetailPane pane,int offset) {
         if(workspaceDetails==null||workspaceDetailsGrant!=grant||flow!=owner||owner.credential!=grant) return;
         cancelDetailRead();
+        workspaceDetailsOffset=offset;
         AccountDashboard.Request request=owner.detailRequest(grant);
         workspaceDetailsRequest=request;
         field(pane.status(),"正在读取成员和席位…");

@@ -154,9 +154,11 @@ final class LoginFlow implements AutoCloseable {
             if (remembered && refreshIfRejected) startRefresh();
             return;
         }
+        HistoryEntry expected=current();
+        if (expected==null) return;
         AccountDashboard.Request request=new AccountDashboard.Request(()->ownsCredential(selected));
         dashboardRequest=request;
-        dashboardNotice="正在刷新账号信息…";
+        dashboardNotice="正在刷新全部账号信息…";
         notifyChange();
         new Thread(()->{
             AccountDashboard.Snapshot result=null;
@@ -164,13 +166,31 @@ final class LoginFlow implements AutoCloseable {
             try { result=gateway.read(selected,request); }
             catch (CancellationException ignored) { }
             catch (Exception ignored) { message="账号信息刷新失败，请重试。"; }
-            synchronized (LoginFlow.this) {
-                if (unresolvedReset!=null) message=message.isEmpty()?RESET_UNCONFIRMED:RESET_UNCONFIRMED+" "+message;
-                publishDashboard(request,selected,result,message);
-                if (refreshIfRejected && remembered && ownsCredential(selected) && result!=null
-                        && result.readState()==AccountDashboard.ReadState.REAUTHENTICATE) startRefresh();
-            }
+            completeDashboardRefresh(request,selected,expected,result,message,refreshIfRejected);
         },"account-information").start();
+    }
+
+    private synchronized void completeDashboardRefresh(AccountDashboard.Request request, OAuthLogin.Credential selected,
+                                                        HistoryEntry expected, AccountDashboard.Snapshot result,
+                                                        String message, boolean refreshIfRejected) {
+        Long expires=result!=null && result.readState()==AccountDashboard.ReadState.READY ? result.subscriptionExpiresAt() : null;
+        if (dashboardRequest==request && expires!=null && expires>System.currentTimeMillis() && expires!=expected.expiresAt
+                && ownsCredential(selected) && selected.matchesIdentity(expected.account)) {
+            history.syncSubscriptionExpiry(expected,expires,()->dashboardRequest==request && ownsCredential(selected),
+                    saved->publishDashboardRefresh(request,selected,result,saved?message:"账号信息已刷新。本机保留时间保存失败。",
+                            refreshIfRejected));
+            return;
+        }
+        publishDashboardRefresh(request,selected,result,message,refreshIfRejected);
+    }
+
+    private synchronized void publishDashboardRefresh(AccountDashboard.Request request, OAuthLogin.Credential selected,
+                                                       AccountDashboard.Snapshot result, String message, boolean refreshIfRejected) {
+        if (dashboardRequest!=request) return;
+        if (unresolvedReset!=null) message=message.isEmpty()?RESET_UNCONFIRMED:RESET_UNCONFIRMED+" "+message;
+        publishDashboard(request,selected,result,message);
+        if (refreshIfRejected && remembered && ownsCredential(selected) && result!=null
+                && result.readState()==AccountDashboard.ReadState.REAUTHENTICATE) startRefresh();
     }
 
     synchronized void restore(OAuthLogin.Credential restored) {
@@ -197,11 +217,7 @@ final class LoginFlow implements AutoCloseable {
         new Thread(()->{
             try {
                 OAuthLogin.Credential renewed=gateway.refresh(selected,request);
-                if (commitRefreshed(request,selected,renewed)) {
-                    if (finishReleasedView()) return;
-                    if (renewed.expires>System.currentTimeMillis()) refreshDashboard(false);
-                    else managedStatus("官方暂未签发可用的访问令牌，请稍后刷新。");
-                } else {
+                if (!commitRefreshed(request,selected,renewed)) {
                     managedFailed(request,selected,null);
                 }
             } catch (ManagedOpenAi.AuthorizationExpired expired) {
@@ -239,7 +255,10 @@ final class LoginFlow implements AutoCloseable {
             dashboard=null;
             managedRequest=null;
             notice="登录授权已在本机加密保存。";
-            notifyChange();
+            if (!finishReleasedView()) {
+                if (updated.expires>System.currentTimeMillis()) refreshDashboard(false);
+                else managedStatus("官方暂未签发可用的访问令牌，请稍后刷新。");
+            }
             return true;
         }
     }
@@ -298,7 +317,9 @@ final class LoginFlow implements AutoCloseable {
     synchronized void retryResetDashboard() {
         expireIfInvalid();
         OAuthLogin.Credential selected=credential;
-        if (selected==null || !canRetryReset()) return;
+        if (selected==null || !canRetryReset()) {
+            return;
+        }
         startRedemption(selected,unresolvedReset,true);
     }
 

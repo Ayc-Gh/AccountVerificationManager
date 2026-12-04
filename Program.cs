@@ -92,7 +92,7 @@ namespace AccountSplit2FA
             this.writeClipboard = writeClipboard;
             history = new HistoryStore(historyFile);
             loginSessions = new LoginSessionStore(history.FilePath);
-            Text = "账号验证管家 v1.10.4";
+            Text = "账号验证管家 v1.10.5";
             ClientSize = new Size(860, 660);
             MinimumSize = new Size(780, 660);
             StartPosition = FormStartPosition.CenterScreen; BackColor = Theme.Background;
@@ -806,7 +806,9 @@ namespace AccountSplit2FA
                 using (LoginDialog dialog = new LoginDialog(delegate {
                     HistoryEntry latest = history.Find(id);
                     return entry.HasSameCredentials(latest) ? latest : null;
-                }, loginSessions)) dialog.ShowDialog(this);
+                }, loginSessions, delegate(HistoryEntry expected, DateTime planExpiration) {
+                    if (history.SyncSubscriptionExpiration(expected, planExpiration)) SynchronizeHistory(true);
+                })) dialog.ShowDialog(this);
             } catch (Exception error) { if (!HistoryFailure(error)) throw; SetStatus("历史读取失败，请重试。", true); }
         }
 

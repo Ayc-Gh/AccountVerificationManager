@@ -107,6 +107,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             }
             if (managedAuthorization) {
                 localAuthorizationChecks();
+                dashboardRefreshChecks();
                 clearRepository();
                 result.putString("stream", "PASS: " + passed + " managed authorization checks.\n");
                 finish(Activity.RESULT_OK, result);
@@ -144,6 +145,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             manualLoginMethodChecks();
             loginChecks();
             localAuthorizationChecks();
+            dashboardRefreshChecks();
             loginRecoveryChecks("both");
             rotatingDocumentChecks("both");
             addAccountChecks();
@@ -613,7 +615,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             click(R.id.nav_parse);
             check(activity.findViewById(R.id.qr_photo).isEnabled() && activity.findViewById(R.id.qr_upload).isEnabled(), "both QR import actions available");
             check((activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0, "main window blocks screenshots and recordings");
-            check(BuildConfig.VERSION_NAME.equals("1.10.4-qa") && BuildConfig.VERSION_CODE == 11004, "Android synchronized version 1.10.4");
+            check(BuildConfig.VERSION_NAME.equals("1.10.5-qa") && BuildConfig.VERSION_CODE == 11005, "Android synchronized version 1.10.5");
         });
         String uploadText = "otpauth://totp/Upload:uploaded%40example.com?secret=" + SECRET + "&issuer=Upload&algorithm=SHA256&digits=8&period=60";
         File upload = qrFixture(uploadText);
@@ -1896,16 +1898,19 @@ public final class AcceptanceInstrumentation extends Instrumentation {
                 null,null,null,null,"");
         AtomicBoolean rejectNextRead=new AtomicBoolean();
         CountDownLatch refreshArrived=new CountDownLatch(1), allowRefresh=new CountDownLatch(1), refreshReturning=new CountDownLatch(1);
+        AtomicInteger dashboardReads=new AtomicInteger();
+        AtomicReference<AccountDashboard.Workspace> liveWorkspace=new AtomicReference<>(current);
         AtomicInteger invoicesRead=new AtomicInteger();
         List<Integer> requestedOffsets=Collections.synchronizedList(new ArrayList<>());
         LoginFlow.ManagedGateway gateway=new LoginFlow.ManagedGateway() {
             @Override public AccountDashboard.Snapshot read(OAuthLogin.Credential grant,AccountDashboard.Request request) {
                 if(!grant.accountId.equals(current.id())) throw new AssertionError("dashboard grant is scoped to wrong workspace");
+                dashboardReads.incrementAndGet();
                 long now=System.currentTimeMillis();
                 boolean rejected=rejectNextRead.getAndSet(false);
                 return new AccountDashboard.Snapshot(current.plan(),false,null,null,null,null,null,0L,0L,
                         List.of(),true,now,rejected?AccountDashboard.ReadState.REAUTHENTICATE:AccountDashboard.ReadState.READY,
-                        current,billing,null);
+                        liveWorkspace.get(),billing,null);
             }
 
             @Override public OAuthLogin.Credential refresh(OAuthLogin.Credential grant,AccountDashboard.Request request) {
@@ -1929,9 +1934,9 @@ public final class AcceptanceInstrumentation extends Instrumentation {
                                                                     AccountDashboard.Workspace workspace) {
                 if(!grant.accountId.equals(current.id())||!workspace.id().equals(current.id())||!"owner".equals(workspace.role()))
                     throw new AssertionError("invoice call requires current owner");
-                invoicesRead.incrementAndGet();
+                int read=invoicesRead.incrementAndGet();
                 return new AccountDashboard.InvoicesPage(AccountDashboard.DetailState.READY,List.of(
-                        new AccountDashboard.Invoice("paid","EGP","100.25",true,System.currentTimeMillis())));
+                        new AccountDashboard.Invoice("paid","EGP",read==1?"100.25":"112.50",true,System.currentTimeMillis())));
             }
         };
         store.remove(entry.id);
@@ -1986,9 +1991,14 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             main(()->members.getWindow().getDecorView().findViewWithTag("workspace-members-next").performClick());
             expectWorkspaceDialog(page,"工作空间成员与席位","第 2 页 · 1 位成员 · 共 26 位",
                     "Second page fixture\n角色：成员 · 席位：Premium");
+            int readsBeforeMembersRefresh=dashboardReads.get();
+            main(()->members.getWindow().getDecorView().findViewWithTag("workspace-details-refresh").performClick());
+            waitForOnMain(()->requestedOffsets.size()==3 && containsText(members.getWindow().getDecorView(),"第 2 页 · 1 位成员 · 共 26 位"));
+            check(dashboardReads.get()==readsBeforeMembersRefresh+1 && requestedOffsets.equals(List.of(0,25,25)),
+                    "member dialog refresh reloads account information and only the visible member page");
             main(()->members.getWindow().getDecorView().findViewWithTag("workspace-members-prev").performClick());
             expectWorkspaceDialog(page,"工作空间成员与席位","第 1 页 · 1 位成员 · 共 26 位");
-            check(requestedOffsets.equals(List.of(0,25,0)),"member paging only reads the explicitly requested offset");
+            check(requestedOffsets.equals(List.of(0,25,25,0)),"member paging only reads the explicitly requested offset");
             closeWorkspaceDialog(page,members);
 
             main(()->page.getWindow().getDecorView().findViewWithTag("account-workspace-billing").performClick());
@@ -2005,6 +2015,18 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             AlertDialog ownerBilling=expectWorkspaceDialog(page,"当前授权账单","结算币种：EGP");
             waitForOnMain(()->containsText(ownerBilling.getWindow().getDecorView(),"实付金额：EGP 100.25"));
             check(invoicesRead.get()==1,"current owner sees recent invoices in the app");
+            int readsBeforeBillingRefresh=dashboardReads.get();
+            liveWorkspace.set(ownerWorkspace);
+            main(()->ownerBilling.getWindow().getDecorView().findViewWithTag("workspace-details-refresh").performClick());
+            waitForOnMain(()->containsText(ownerBilling.getWindow().getDecorView(),"实付金额：EGP 112.50"));
+            check(dashboardReads.get()==readsBeforeBillingRefresh+1 && invoicesRead.get()==2,
+                    "billing dialog refresh rereads account information and displays freshly returned invoices for the owner");
+            liveWorkspace.set(current);
+            main(()->ownerBilling.getWindow().getDecorView().findViewWithTag("workspace-details-refresh").performClick());
+            waitForOnMain(()->containsText(ownerBilling.getWindow().getDecorView(),"只有当前工作空间的所有者可以读取近期发票。")
+                    && !containsText(ownerBilling.getWindow().getDecorView(),"实付金额：EGP 112.50"));
+            check(dashboardReads.get()==readsBeforeBillingRefresh+2 && invoicesRead.get()==2,
+                    "billing refresh rereads the owner's role and hides old invoices without a new invoice request after losing access");
             closeWorkspaceDialog(page,ownerBilling);
             rejectNextRead.set(true);
             main(approved::refreshDashboard);
@@ -2026,6 +2048,128 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             if(account!=null) { LoginActivity page=account;main(page::finish);waitFor(page::isDestroyed); }
             store.remove(entry.id);
         }
+    }
+
+    private void dashboardRefreshChecks() throws Exception {
+        HistoryEntry selected=savedLoginRecord();
+        long now=System.currentTimeMillis();
+        long localExpiry=now+TimeUnit.DAYS.toMillis(10);
+        long otherExpiry=now+TimeUnit.DAYS.toMillis(2);
+        long planExpiry=now+TimeUnit.DAYS.toMillis(20);
+        long earlierPlanExpiry=now+TimeUnit.DAYS.toMillis(15);
+        CountDownLatch prepared=new CountDownLatch(3);
+        main(()->{
+            repository.rename(selected.id,"Selected refresh fixture",ok->prepared.countDown());
+            repository.manage(selected.id,localExpiry,true,ok->prepared.countDown());
+            try(AccountData other=AccountData.accountOnly("other@example.com","OtherSyntheticPassword")) {
+                repository.record(other,false,otherExpiry,ok->prepared.countDown());
+            }
+        });
+        check(prepared.await(10,TimeUnit.SECONDS) && repository.entries().size()==2,"isolated dashboard refresh records saved");
+        HistoryEntry sibling=repository.entries().stream().filter(entry->!entry.id.equals(selected.id)).findFirst().orElseThrow();
+        OAuthLogin.Credential grant=managedFixture(selected,"workspace-retention-fixture","business_premium","offline-dashboard-refresh");
+        AccountDashboard.Snapshot initial=dashboardRefreshFixture(grant,now,null,"business_premium","Initial workspace","EGP",48,72,1);
+        AtomicReference<AccountDashboard.Snapshot> live=new AtomicReference<>(initial);
+        AtomicInteger reads=new AtomicInteger();
+        Context context=getTargetContext();
+        AuthorizedSessionStore store=new AuthorizedSessionStore(context,"acceptance-refresh-authorization","acceptance-refresh-grant-");
+        LoginFlow.ManagedGateway gateway=new LoginFlow.ManagedGateway() {
+            @Override public AccountDashboard.Snapshot read(OAuthLogin.Credential credential,AccountDashboard.Request request) {
+                if(credential!=grant) throw new AssertionError("dashboard refresh used another grant");
+                reads.incrementAndGet();
+                return live.get();
+            }
+        };
+        try(LoginFlow flow=new LoginFlow(repository,selected,OAuthLogin.Provider.OPENAI,false,store,gateway)) {
+            LoginActivity page=(LoginActivity)startActivitySync(new Intent(context,LoginActivity.class).putExtra("record_id",selected.id)
+                    .putExtra(LoginActivity.SHOW_ACCOUNT_INFO,true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            try {
+                flow.credential=grant;
+                flow.dashboard=initial;
+                showLoginFlow(page,flow);
+                waitForOnMain(()->page.hasWindowFocus() && page.getWindow().getDecorView().findViewWithTag("account-reset").isEnabled());
+                long entitlementExpiry=initial.workspaceEntitlementExpiresAt();
+                check(entitlementExpiry>now && initial.billing().renewsAt()>now,"expiry fixture distinguishes entitlement and renewal from plan expiry");
+
+                AccountDashboard.Snapshot updated=dashboardRefreshFixture(grant,now,planExpiry,"business","Updated workspace","USD",62,19,0);
+                refreshAccountAndAwait(page,flow,live,updated);
+                waitFor(()->repository.find(selected.id).expiresAt==planExpiry);
+                main(()->{
+                    View screen=page.getWindow().getDecorView();
+                    TextView five=screen.findViewWithTag("account-five-hour");
+                    TextView week=screen.findViewWithTag("account-seven-day");
+                    TextView cards=screen.findViewWithTag("account-credits");
+                    check(hasText(screen,"Business") && hasText(screen,"当前工作空间：Updated workspace")
+                            && containsText(screen,"到期后不自动续订") && containsText(screen,"工作空间角色：所有者")
+                            && containsText(screen,"当前席位：Premium") && containsText(screen,"Codex 点数：54.5")
+                            && containsText(screen,"已达到 Codex 用量限制"),"account refresh updates plan, workspace, seat, billing and Codex details");
+                    check(five.getText().toString().contains("62") && week.getText().toString().contains("19")
+                            && cards.getText().toString().contains("0 张")
+                            && !screen.findViewWithTag("account-reset").isEnabled() && !flow.resetUnresolved(),
+                            "the independent refresh action updates both quota windows and disables the empty reset inventory");
+                });
+                EncryptedHistoryStore disk=new EncryptedHistoryStore(context);
+                HistoryEntry persisted=disk.load().stream().filter(entry->entry.id.equals(selected.id)).findFirst().orElseThrow();
+                check(persisted.expiresAt==planExpiry && persisted.recognizedAt==selected.recognizedAt && persisted.pinned
+                        && persisted.name.equals("Selected refresh fixture") && persisted.originalText().equals(selected.originalText())
+                        && repository.find(sibling.id).expiresAt==otherExpiry,
+                        "the verified plan expiry persists only for the chosen record and preserves its other metadata");
+
+                refreshAccountAndAwait(page,flow,live,dashboardRefreshFixture(grant,now,earlierPlanExpiry,"business","Earlier expiry","USD",62,19,0));
+                waitFor(()->repository.find(selected.id).expiresAt==earlierPlanExpiry);
+                refreshAccountAndAwait(page,flow,live,initial);
+                refreshAccountAndAwait(page,flow,live,dashboardRefreshFixture(grant,now,now-1,"business","Past expiry","USD",62,19,0));
+                check(repository.find(selected.id).expiresAt==earlierPlanExpiry && repository.find(sibling.id).expiresAt==otherExpiry
+                        && reads.get()==4,"the latest valid date can shorten retention, and absent or past plan dates leave it intact");
+
+                File pendingWrite=Files.createDirectory(new File(disk.file().getPath()+".new").toPath()).toFile();
+                File blocker=new File(pendingWrite,"retention-write-blocker");
+                try {
+                    // An existing nonempty directory cannot be deleted or opened as AtomicFile's next version.
+                    Files.createFile(blocker.toPath());
+                    refreshAccountAndAwait(page,flow,live,dashboardRefreshFixture(grant,now,planExpiry,"business",
+                            "Updated after write failure","USD",62,19,0));
+                    main(()->{
+                        View screen=page.getWindow().getDecorView();
+                        check(!repository.failed() && repository.find(selected.id).expiresAt==earlierPlanExpiry
+                                && hasText(screen,"当前工作空间：Updated after write failure")
+                                && containsText(screen,"本机保留时间保存失败") && screen.findViewById(R.id.login_copy_account).isEnabled(),
+                                "retention write failure preserves readable history, sign-in and refreshed account details");
+                    });
+                } finally {
+                    Files.deleteIfExists(blocker.toPath());
+                    Files.delete(pendingWrite.toPath());
+                }
+            } finally {
+                main(page::finish);
+                waitFor(page::isDestroyed);
+            }
+        }
+    }
+
+    private void refreshAccountAndAwait(LoginActivity page,LoginFlow flow,AtomicReference<AccountDashboard.Snapshot> live,
+                                        AccountDashboard.Snapshot snapshot) throws Exception {
+        live.set(snapshot);
+        main(()->{
+            Button refresh=page.getWindow().getDecorView().findViewWithTag("account-refresh");
+            if(!refresh.isEnabled() || !"刷新全部信息".contentEquals(refresh.getText()) || !refresh.performClick())
+                throw new AssertionError("the full account refresh action could not be clicked");
+        });
+        waitForOnMain(()->flow.dashboard==snapshot && !flow.dashboardBusy()
+                && page.getWindow().getDecorView().findViewWithTag("account-refresh").isEnabled());
+    }
+
+    private AccountDashboard.Snapshot dashboardRefreshFixture(OAuthLogin.Credential grant,long now,Long expiry,String plan,
+                                                                String name,String currency,double five,double week,long cards) {
+        AccountDashboard.Workspace workspace=new AccountDashboard.Workspace(grant.accountId,name,"workspace",plan,false,true,"owner","premium");
+        AccountDashboard.Billing billing=new AccountDashboard.Billing(true,"EGP".equals(currency),false,"month",currency,now+TimeUnit.DAYS.toMillis(30),
+                null,null,null,"");
+        AccountDashboard.UsageMetadata usage=new AccountDashboard.UsageMetadata(new AccountDashboard.CodexCredits(true,false,"54.5"),
+                null,"rate_limit_reached",List.of(),false,true,false);
+        return new AccountDashboard.Snapshot(plan,false,now-TimeUnit.DAYS.toMillis(1),expiry,
+                now+TimeUnit.DAYS.toMillis(4),new AccountDashboard.Window(five,now+TimeUnit.HOURS.toMillis(1)),
+                new AccountDashboard.Window(week,now+TimeUnit.DAYS.toMillis(1)),cards,cards,List.of(),
+                true,now,AccountDashboard.ReadState.READY,workspace,billing,usage);
     }
 
     private AlertDialog expectWorkspaceDialog(LoginActivity page,String title,String... expected) throws Exception {

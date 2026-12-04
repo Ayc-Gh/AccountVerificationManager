@@ -226,6 +226,28 @@ namespace AccountSplit2FA
             ValidateExpiry(expires); return Manage(id, expires, null, true);
         }
 
+        internal bool SyncSubscriptionExpiration(HistoryEntry expected, DateTime expires)
+        {
+            DateTime utc = expires.ToUniversalTime();
+            bool changed = false;
+            Locked(delegate {
+                List<HistoryEntry> next = ReadActive();
+                int index = next.FindIndex(entry => entry.Id == expected.Id);
+                HistoryEntry latest = index < 0 ? null : next[index];
+                DateTime now = clock();
+                if (utc <= now || !expected.HasSameCredentials(latest) || latest.IsExpired(now) ||
+                    latest.ExpiresAtUtc != expected.ExpiresAtUtc || latest.ExpiresAtUtc == utc) {
+                    entries = next;
+                    return;
+                }
+                next[index] = latest.WithManagement(utc, latest.Pinned);
+                Write(next);
+                entries = next;
+                changed = true;
+            });
+            return changed;
+        }
+
         public HistoryEntry SetPinned(Guid id, bool pinned) { return Manage(id, null, pinned, false); }
 
         private HistoryEntry Manage(Guid id, DateTime? expires, bool? pinned, bool changeExpiry)

@@ -92,7 +92,7 @@
     <string name="login_dashboard_reset_elapsed">已到重置时间，请刷新</string>
     <string name="login_dashboard_reauthenticate">官方账号服务要求重新登录。</string>
     <string name="login_dashboard_unavailable">暂时无法查询账号信息，请稍后刷新。</string>
-    <string name="login_dashboard_refresh">刷新</string>
+    <string name="login_dashboard_refresh">刷新全部信息</string>
     <string name="login_dashboard_reset">使用重置卡</string>
     <string name="login_dashboard_retry_reset">重试上次重置</string>
     <string name="login_dashboard_confirm_reset">官方确认有符合条件的用量后，将使用一张重置卡重置相应的 Codex 用量窗口。</string>

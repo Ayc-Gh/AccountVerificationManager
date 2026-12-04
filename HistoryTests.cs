@@ -243,6 +243,39 @@ internal static class HistoryTests
         Check(legacyEntry.Name == "旧版名称" && legacyEntry.ExpiresAtUtc == null && !legacyEntry.Pinned, "v3 migration defaults to permanent unpinned and preserves name");
         legacy.SetPinned(legacyId, true); legacy.Load(); Check(legacy.Find(legacyId).Pinned && legacy.Find(legacyId).Name == "旧版名称", "v3 upgrade persists metadata and name in v4");
     }
+    private static void SubscriptionRetentionChecks(string folder)
+    {
+        DateTime now = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        string path = Path.Combine(folder, "subscription-retention.bin");
+        HistoryStore store = new HistoryStore(path, () => now), concurrent = new HistoryStore(path, () => now);
+        Record(store, "renewing@example.com", "Demo");
+        HistoryEntry renewing = store.Entries[0];
+        Record(store, "untouched@example.com", "Other");
+        Guid otherId = store.Entries[0].Id;
+        concurrent.Rename(renewing.Id, "套餐账号");
+        concurrent.SetPinned(renewing.Id, true);
+        DateTime firstExpiry = now.AddDays(14);
+        Check(store.SyncSubscriptionExpiration(renewing, firstExpiry), "future plan expiry applies to the selected record");
+        HistoryEntry synced = concurrent.Find(renewing.Id);
+        Check(synced.ExpiresAtUtc == firstExpiry && synced.Pinned && synced.Name == "套餐账号" &&
+            synced.RecognizedAtUtc == renewing.RecognizedAtUtc && synced.HasSameCredentials(renewing) &&
+            concurrent.Entries[0].Id == renewing.Id && concurrent.Find(otherId).ExpiresAtUtc == null,
+            "subscription sync persists only the expiry and preserves current credentials, name, position and pin");
+        Check(!store.SyncSubscriptionExpiration(synced, now) && !store.SyncSubscriptionExpiration(synced, firstExpiry) &&
+            store.Find(renewing.Id).ExpiresAtUtc == firstExpiry, "past or already applied date does not rewrite record");
+        concurrent.SetExpiration(renewing.Id, now.AddDays(8));
+        Check(!store.SyncSubscriptionExpiration(synced, now.AddDays(20)) &&
+            store.Find(renewing.Id).ExpiresAtUtc == now.AddDays(8), "in-flight refresh preserves a concurrent manual expiry edit");
+        HistoryEntry beforeOtpEdit = store.Find(renewing.Id);
+        concurrent.ReplaceOtp(beforeOtpEdit, "JBSWY3DPEHPK3PXP");
+        Check(!store.SyncSubscriptionExpiration(beforeOtpEdit, now.AddDays(20)), "old authorization cannot mutate a changed credential record");
+        HistoryEntry beforeExpiry = store.Find(renewing.Id);
+        DateTime expiry = beforeExpiry.ExpiresAtUtc.Value;
+        now = expiry.AddTicks(-1);
+        HistoryStore expiringDuringSync = new HistoryStore(path, () => { DateTime instant = now; now = expiry; return instant; });
+        Check(!expiringDuringSync.SyncSubscriptionExpiration(beforeExpiry, expiry.AddDays(20)) && store.Find(renewing.Id) == null,
+            "in-flight refresh cannot extend a record that expires during the atomic update");
+    }
     private static void ReplacementChecks(string folder)
     {
         const string nextSecret = "JBSWY3DPEHPK3PXP";
@@ -420,6 +453,7 @@ internal static class HistoryTests
             Check(cleared.Entries.Count == 0, "clear persists across restart and recovers corrupt file");
             ReplacementChecks(folder);
             ManagementChecks(folder);
+            SubscriptionRetentionChecks(folder);
             TransferChecks(folder);
             AccountOnlyChecks(folder);
             LongFieldTransferChecks(folder);
