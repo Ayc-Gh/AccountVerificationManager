@@ -6,7 +6,7 @@ using System.Text;
 using System.Security.Cryptography;
 using AccountSplit2FA;
 
-internal static class HistoryTests
+internal static partial class HistoryTests
 {
     private static int passed;
     private const string Secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
@@ -15,13 +15,19 @@ internal static class HistoryTests
         if (!condition) throw new Exception("FAIL: " + label);
         passed++;
     }
+    // Explicitly confirm capacity replacements only in the rolling-history fixtures.
+    private static void RecordFixture(HistoryStore store, AccountData data, bool automatic)
+    {
+        try { store.Record(data, automatic); }
+        catch (ReplacementRequired request) { store.SaveConfirmed(data, automatic, null, null, request.Victim); }
+    }
     private static void Record(HistoryStore store, string account, string password)
     {
-        using (AccountData data = AccountParser.Parse(account + "----" + password + "----" + Secret)) store.Record(data, true);
+        using (AccountData data = AccountParser.Parse(account + "----" + password + "----" + Secret)) RecordFixture(store, data, true);
     }
     private static void SmartRecord(HistoryStore store, string text)
     {
-        using (AccountData data = SmartParser.Parse(text)) store.Record(data, true);
+        using (AccountData data = SmartParser.Parse(text)) RecordFixture(store, data, true);
     }
     private static void LegacyFile(string path, Guid id, int version = 1, string password = "Legacy%Password")
     {
@@ -356,7 +362,7 @@ internal static class HistoryTests
             Check(reopened.Entries[0].Account == "demo2@example.com", "duplicate order");
             Record(reopened, "demo2@example.com", "ChangedPassword");
             Check(reopened.Entries[0].Password == "ChangedPassword" && reopened.Entries[1].Password == "Synthetic%_Password2", "distinct credentials remain distinct records");
-            using (AccountData manual = AccountParser.Parse("manual@example.com|***Keep|Symbols***|" + Secret, "|")) reopened.Record(manual, false);
+            using (AccountData manual = AccountParser.Parse("manual@example.com|***Keep|Symbols***|" + Secret, "|")) RecordFixture(reopened, manual, false);
             HistoryEntry entry = reopened.Entries[0];
             Check(!entry.Automatic && entry.FirstSeparator == "|", "manual mode saved");
             using (AccountData restored = entry.Open()) Check(restored.Password == "***Keep|Symbols***", "history restore bypasses ambiguous re-parsing");
@@ -407,9 +413,9 @@ internal static class HistoryTests
             HistoryStore legacy = new HistoryStore(legacyPath); legacy.Load();
             Check(legacy.Entries[0].Id == legacyId && legacy.Entries[0].CurrentCode(59) == "287082" && legacy.Entries[0].Period == 30, "read version 1 history with original defaults");
             SmartRecord(legacy, Secret); legacy.Load();
-            Check(legacy.Entries.Count == 2 && legacy.Entries[1].Id == legacyId && legacy.Entries[1].Password == "Legacy%Password", "version 4 write preserves legacy records and IDs");
+            Check(legacy.Entries.Count == 2 && legacy.Entries[1].Id == legacyId && legacy.Entries[1].Password == "Legacy%Password", "version 5 write preserves legacy records and IDs");
             byte[] migrated = ProtectedData.Unprotect(File.ReadAllBytes(legacyPath), Encoding.UTF8.GetBytes("AccountVerificationManager.History.v1"), DataProtectionScope.CurrentUser);
-            try { using (BinaryReader reader = new BinaryReader(new MemoryStream(migrated))) { reader.ReadInt32(); Check(reader.ReadInt32() == 4, "migration remains encrypted and uses version 4"); } }
+            try { using (BinaryReader reader = new BinaryReader(new MemoryStream(migrated))) { reader.ReadInt32(); Check(reader.ReadInt32() == 5, "migration remains encrypted and uses version 5"); } }
             finally { Array.Clear(migrated, 0, migrated.Length); }
             string v2Path = Path.Combine(folder, "legacy-v2.bin"); Guid v2Id = Guid.NewGuid(); LegacyFile(v2Path, v2Id, 2);
             HistoryStore v2 = new HistoryStore(v2Path); v2.Load();
@@ -453,6 +459,7 @@ internal static class HistoryTests
             Check(cleared.Entries.Count == 0, "clear persists across restart and recovers corrupt file");
             ReplacementChecks(folder);
             ManagementChecks(folder);
+            OrganizationChecks(folder);
             SubscriptionRetentionChecks(folder);
             TransferChecks(folder);
             AccountOnlyChecks(folder);

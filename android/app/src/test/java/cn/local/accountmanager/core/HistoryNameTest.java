@@ -51,7 +51,7 @@ public final class HistoryNameTest {
             HistoryEntry original = old.get(0); assertEquals("", original.name);
             List<HistoryEntry> named = HistoryModel.rename(old, original.id, "旧版记录");
             byte[] encoded = HistoryCodec.encode(named);
-            try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(encoded))) { in.readInt(); assertEquals(4, in.readInt()); }
+            try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(encoded))) { in.readInt(); assertEquals(5, in.readInt()); }
             HistoryEntry entry = HistoryCodec.decode(encoded).get(0);
             assertEquals("旧版记录", entry.name); assertEquals(original.id, entry.id);
             assertEquals(original.originalText(), entry.originalText()); assertEquals(original.currentCode(59), entry.currentCode(59));

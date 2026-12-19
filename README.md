@@ -1,21 +1,30 @@
 # 账号验证管家
 
-离线拆分账号、密码和 2FA 密钥，显示实时验证码，支持复制和加密保存。Windows 和 Android 的当前版本为 **1.10.5**。在“账号信息与登录”可一键刷新当前账号详情，按服务端套餐到期时间同步保存期限，并复制所选记录的账号、密码或验证码。[1.10.5 发布说明](docs/v1.10.5发布说明.md)
+Windows 和 Android **1.11.0** 支持账号分组、标签、多词搜索和组合筛选。离线解析账号、密码和 2FA，按需使用官方网页登录与账号信息刷新。[本次更新、迁移与回退](docs/v1.11.0发布说明.md)
 
 Windows 源码在仓库根目录，Android 源码在 `android/`。可通过 `./verify.ps1` 验证两端，开发时可加 `-Qa` 构建独立的 Android 测试包。Android 工具链配置见 `local-build.example.psd1`。[项目接手与两端差异](docs/项目接手.md)
 
-**Android 1.10.2、1.10.3 和 1.10.4 可覆盖升级。1.10.1 或更早版本须先备份。** 1.10.5 沿用同一发布证书。使用更早版本时，请先导出密码加密的 `.avmx`，确认备份可读，然后卸载旧版、安装 1.10.5 并导入。卸载会删除本机历史。包含手动添加账号的备份需要 1.10.3 或更高版本。[完整迁移步骤与证书指纹](docs/v1.10.5发布说明.md#android-安装与升级)
+**Android 更换了发布证书，旧版不能直接覆盖升级。** 先在旧版导出密码加密的 `.avmx` 到应用外，重新选取文件并输入密码，确认能看到完整的记录列表后取消导入。核对无误再卸载旧版、安装 1.11.0 并导入。卸载会清除本机历史和登录，导入后需重新授权。[安装步骤与新证书指纹](docs/v1.11.0发布说明.md#android-安装与升级)
 
 | 平台 | 下载 | 文档 |
 | --- | --- | --- |
-| Windows 10 / 11 | [Windows v1.10.5 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.5/AccountVerificationManager-v1.10.5-win-portable.zip) | [Windows 使用说明](使用说明.txt) |
-| Android 8.0+ | [Android v1.10.5 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.5/AccountVerificationManager-android-v1.10.5.apk) | [Android 构建与使用说明](android/README.md) |
+| Windows 10 / 11 | [Windows v1.11.0 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.11.0/AccountVerificationManager-v1.11.0-win-portable.zip) | [Windows 使用说明](使用说明.txt) |
+| Android 8.0+ | [Android v1.11.0 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.11.0/AccountVerificationManager-android-v1.11.0.apk) | [Android 构建与使用说明](android/README.md) |
+
+## 账号分组、标签与筛选
+
+1. 打开“账号管理”，从“管理分类”新建分组和标签。点账号卡片的“分类”可选一个分组和最多五个标签，取消会丢弃本次编辑草稿。旧账号默认在“未分组”。
+2. 在搜索框输入多个词，例如 `工作 开发`。每个词都须匹配名称、账号标识、服务名、分组或标签之一。搜索不读取密码、密钥、验证码或登录令牌，退出账号管理时清空。
+3. 点卡片上的标签快速筛选。在“筛选”里选择任一或全部标签，还可叠加保存期限、本机 2FA 状态和置顶条件。七天按 168 小时计算，包含边界。清除条件会保留当前分组。
+4. “多选导出”只列出当前结果，默认未勾选。备份所有账号前先切到“全部”并清除条件。带分类时使用 AVMX0002，新旧版本互通时可勾选“兼容旧版”省略分类。Android 不支持 HOTP。
+
+Windows 按 `Ctrl+K` 聚焦搜索，按 `Esc` 依次清空文字、移除筛选、回到全部分组、返回解析。升级前关闭旧程序并备份本机数据。首次保存为 v5 后，旧版不能读取新历史。
 
 ## 账号信息与用量
 
 打开某条记录的“账号信息与登录”后，顶部显示所选账号。无需登录即可复制已保存的账号、密码和当前 2FA 验证码。复制前会重新核对记录，缺失字段或失效记录不会写入剪贴板。密码原样复制，验证码在点击时计算。
 
-在两端打开“账号管理”，点击“添加账号”即可加密保存账号，密码可留空。需要二次验证时，在官方登录页面按提示从邮箱、短信或外部身份验证器取得验证码后填写。保存了 2FA 密钥的记录可在应用内生成验证码。手动添加的记录可通过加密 `.avmx` 在 1.10.3 或更高版本的两端互导。
+在两端打开“账号管理”，点击“添加账号”即可加密保存账号，密码可留空。需要二次验证时，在官方登录页面按提示从邮箱、短信或外部身份验证器取得验证码后填写。保存了 2FA 密钥的记录可在应用内生成验证码。手动添加的记录可通过加密 `.avmx` 跨端迁移。兼容导出需要接收端至少为 1.10.3，带分类的备份需要 1.11.0 或更高版本。
 
 在“账号信息与登录”中选择“官方网页登录”或“自动填充”。打开 OpenAI 官方网页后，可按页面提供的选项选择邮箱、Google 或手机号。应用会核对授权身份是否与所选记录一致。自动填充用于已保存密码的账号。
 
@@ -103,7 +112,7 @@ Android 已恢复防截图、录屏与最近任务预览保护，复制内容标
 
 Android 原生应用位于 [`android/`](android/)，支持 Android 8.0 及以上，无需 Root。解析和验证码离线运行，官方网页登录按需联网。一次性系统自动填充需 Android 12 及以上，Android 8 至 11 可使用手动网页登录。应用支持更换 2FA、历史命名、拍照与上传二维码图片，并智能识别账号记录、纯 2FA 密钥和 Authenticator URI。URI 支持 SHA1/SHA256/SHA512、6/8 位及自定义周期。最近十条历史记录使用 Android Keystore 与 AES-256-GCM 在本机加密保存。
 
-- [Android v1.10.5 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.5/AccountVerificationManager-android-v1.10.5.apk) · [Android 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/android-v1.10.5)
+- [Android v1.11.0 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.11.0/AccountVerificationManager-android-v1.11.0.apk) · [Android 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/android-v1.11.0)
 - [Android 项目说明](android/README.md) · [功能对应](android/docs/项目理解与功能对应.md) · [验证报告](android/docs/验证报告.md)
 - 1.10.0 验证：64 项单元测试、164 项真机回归检查通过，发布版 Lint 无错误。Windows 4,409 项检查与 OpenAI 真实登录、双格式导出通过；详情见 [登录与文件生成](docs/v1.10.0登录与文件生成.md)。
 - 本机 DPAPI 密文不能直接复制到 Android；1.9.0 可通过密码加密导出文件互导 TOTP 记录。卸载会删除手机本地历史。
@@ -114,15 +123,15 @@ Android 原生应用位于 [`android/`](android/)，支持 Android 8.0 及以上
 
 ## Windows 桌面版
 
-Windows v1.10.5 的智能解析功能与构建说明。
+Windows v1.11.0 的智能解析功能与构建说明。
 
 一个在 Windows 本机运行的账号信息整理与 2FA 智能解析工具。自动识别整条账号记录、纯 Base32 密钥和 Authenticator URI（`otpauth://`），生成对应的验证码并分项复制。
 
-[Windows v1.10.5 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.5/AccountVerificationManager-v1.10.5-win-portable.zip) · [详细使用说明](./使用说明.txt)
+[Windows v1.11.0 便携版](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.11.0/AccountVerificationManager-v1.11.0-win-portable.zip) · [详细使用说明](./使用说明.txt)
 
 ## 使用
 
-1. 从 [Windows v1.10.5 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/v1.10.5) 下载便携压缩包并解压。
+1. 从 [Windows v1.11.0 发行页](https://github.com/Ayc-Gh/AccountVerificationManager/releases/tag/v1.11.0) 下载便携压缩包并解压。
 2. 解压，双击 **账号验证管家.exe**，无需安装或管理员权限。
 3. 粘贴账号记录、纯密钥或 URI，点击 **识别并生成**；也可以点击 **粘贴并解析**，或按 `Ctrl+Enter`。
 4. 点击字段旁的复制按钮，复制账号、密码、密钥或当前验证码。
@@ -149,7 +158,7 @@ otpauth://totp/Example:demo%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJ
 - **HOTP 计数器**：显示 URI 中指定计数器对应的验证码，只有点击 **下一个** 才会加一并加密保存，复制不递增计数器。
 - **历史命名**：每条记录支持“命名 / 改名”，最多 40 个字符，留空可恢复默认名称。
 - **账号管理**：解析成功或手动添加后保存，最多 10 条，置顶记录优先保留。重复解析保留原来的名称、期限和置顶状态。
-- **记录快捷复制**：按实际提供的账号、密码及验证码显示复制操作，支持整组复制。
+- **记录快捷复制**：按实际提供的账号、密码及验证码显示复制操作，“复制本条”只复制该条记录的可用字段。
 - **恢复历史记录**：点击账号名称或时间，恢复登录信息及解析模式。
 - **本地加密**：历史记录使用 Windows 当前用户的 DPAPI 加密。解析与验证码离线运行，登录按需联网。
 - **紧凑界面**：自动与手动模式切换、密码显示控制、验证码卡片、复制成功反馈及同窗口切换的历史页。

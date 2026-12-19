@@ -25,6 +25,10 @@ if ($Platform -eq 'All' -or $Platform -eq 'Android') {
     if (-not $JdkPath -or -not $SdkPath) {
         throw 'Set JdkPath and SdkPath in local-build.psd1 or pass them as parameters.'
     }
+    if ($Platform -eq 'All') {
+        & (Join-Path $projectRoot 'tests\interop\verify-interop.ps1') -JdkPath $JdkPath 2>&1 |
+            Tee-Object -FilePath (Join-Path $logDirectory 'interop.log')
+    }
     $androidLog = if ($Qa) { 'android-qa-build.log' } else { 'android-build.log' }
     & (Join-Path $projectRoot 'android\build.ps1') -JdkPath $JdkPath -SdkPath $SdkPath -Offline:$Offline -Qa:$Qa 2>&1 |
         Tee-Object -FilePath (Join-Path $logDirectory $androidLog)

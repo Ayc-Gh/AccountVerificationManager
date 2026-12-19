@@ -19,6 +19,8 @@ public final class HistoryRepository {
     private final Set<Listener> listeners = new HashSet<>();
     private volatile List<HistoryEntry> entries = Collections.emptyList();
     private volatile boolean failed, loaded;
+    private volatile Catalog catalog = new Catalog();
+    public Catalog catalog() { return catalog.copy(); }
 
     public HistoryRepository(EncryptedHistoryStore store) { this.store = store; }
     public List<HistoryEntry> entries() { return Collections.unmodifiableList(HistoryModel.active(entries, System.currentTimeMillis())); }
@@ -38,6 +40,29 @@ public final class HistoryRepository {
     public void rename(String id, String name, Callback callback) { execute(() -> store.rename(id, name), callback); }
     public void replaceOtp(HistoryEntry expected, String text, Callback callback) { execute(() -> store.replaceOtp(expected, text), callback); }
     public void importEntries(List<HistoryEntry> incoming, Callback callback) { List<HistoryEntry> snapshot = new ArrayList<>(incoming); execute(() -> store.importEntries(snapshot), callback); }
+    public void createCategory(boolean group, String name, Callback callback) {
+        execute(() -> store.createCategory(group, name), callback);
+    }
+    public void changeCategory(Category expected, String name, Set<String> confirmed, Callback callback) {
+        Set<String> ids = confirmed == null ? null : new HashSet<>(confirmed);
+        execute(() -> store.changeCategory(expected, name, ids), callback);
+    }
+    public void classify(HistoryEntry expected, Placement p, List<Category> additions, Callback callback) {
+        List<Category> items = new ArrayList<>(additions);
+        execute(() -> store.classify(expected, p, items), callback);
+    }
+    public void verifyExport(List<HistoryEntry> chosen, AccountFilter filter, Consumer<List<HistoryEntry>> callback) {
+        List<HistoryEntry> selected = new ArrayList<>(chosen);
+        AccountFilter scope = filter.copy();
+        executeResult(store::load, current -> {
+            List<HistoryEntry> verified = null;
+            if (current != null) {
+                try { verified = HistoryModel.verifyExport(current, selected, scope, System.currentTimeMillis()); }
+                catch (IllegalArgumentException ignored) { /* Force re-selection, never silently reduce the selection. */ }
+            }
+            callback.accept(verified);
+        });
+    }
     public void delete(String id, Callback callback) { execute(() -> store.delete(id), callback); }
     public void manage(String id, Long expires, Boolean pinned, Callback callback) { execute(() -> store.manage(id, expires, pinned), callback); }
     public void syncSubscriptionExpiry(HistoryEntry expected, long expires, BooleanSupplier active, Callback callback) {
@@ -67,10 +92,14 @@ public final class HistoryRepository {
     }
     private void recordWithRetention(AccountData data, boolean automatic, RetentionPeriod period, String initialName,
                                      Consumer<String> callback) {
+        saveConfirmed(data, automatic, period, initialName, null, null, callback);
+    }
+    public void saveConfirmed(AccountData data, boolean automatic, RetentionPeriod period, String initialName,
+                              Category group, HistoryEntry confirmed, Consumer<String> callback) {
         HistoryEntry snapshot = HistoryEntry.fromData("", data, automatic, 0);
         executeResult(() -> {
             try (AccountData copy = snapshot.open()) {
-                return store.recordWithRetention(copy, snapshot.automatic, period, initialName);
+                return store.saveConfirmed(copy, snapshot.automatic, period, initialName, group, confirmed);
             }
         }, result -> {
             String id = null;
@@ -88,15 +117,22 @@ public final class HistoryRepository {
         worker.execute(() -> {
             List<HistoryEntry> next = null;
             try { next = operation.run(); }
+            catch (IllegalArgumentException conflict) {
+                // A stale draft or a capacity conflict is not a damaged file.
+                try { next = store.load(); } catch (Exception ignored) { /* Keep last good snapshot. */ }
+                publishResult(next, callback == null ? null : ignored -> callback.accept(null));
+                return;
+            }
             catch (Exception ignored) { /* Credentials and exception details are never logged. */ }
             publishResult(next, callback);
         });
     }
     private void publishResult(List<HistoryEntry> next, Consumer<List<HistoryEntry>> callback) {
         List<HistoryEntry> result = next == null ? null : Collections.unmodifiableList(next);
+        Catalog snapshot = result == null ? null : store.catalog();
         main.post(() -> {
             loaded = true; failed = result == null;
-            if (result != null) entries = result;
+            if (result != null) { entries = result; catalog = snapshot; }
             scheduleExpiry();
             for (Listener listener : new ArrayList<>(listeners)) listener.changed();
             if (callback != null) callback.accept(result);

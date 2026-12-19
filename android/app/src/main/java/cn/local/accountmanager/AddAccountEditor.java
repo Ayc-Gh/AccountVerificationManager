@@ -16,6 +16,10 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.function.Consumer;
 import cn.local.accountmanager.core.AccountData;
+import cn.local.accountmanager.core.Category;
+import cn.local.accountmanager.core.HistoryEntry;
+import cn.local.accountmanager.core.HistoryModel;
+import java.util.List;
 import cn.local.accountmanager.core.RetentionPeriod;
 import cn.local.accountmanager.storage.HistoryRepository;
 
@@ -23,6 +27,7 @@ final class AddAccountEditor {
     static final class Draft {
         String account="", password="";
         RetentionPeriod retention;
+        Category group;
         boolean saving, finished, discarded;
         String savedId;
         Consumer<String> receive;
@@ -32,7 +37,8 @@ final class AddAccountEditor {
     private final Draft draft;
     private final EditText account, password;
     private final CheckBox reveal;
-    private final Button retention;
+    private final Button retention, groupButton;
+    private AlertDialog confirm, picker;
     private final TextView feedback;
     private final Consumer<String> receive;
     private final AppPalette palette;
@@ -69,6 +75,27 @@ final class AddAccountEditor {
             if(selection>=0&&selection<=password.length()) password.setSelection(selection);
         });
         content.addView(reveal);
+        groupButton = new Button(activity);
+        groupButton.setId(R.id.add_account_group);
+        groupButton.setAllCaps(false); groupButton.setTextColor(palette.ink);
+        groupButton.setMinHeight(dp(activity, 48));
+        refreshGroup();
+        groupButton.setOnClickListener(v -> {
+            List<Category> groups = history.catalog().items(true);
+            String[] labels = new String[groups.size() + 1]; labels[0] = "未分组";
+            int initial = 0;
+            for (int i = 0; i < groups.size(); i++) {
+                labels[i + 1] = groups.get(i).name();
+                if (groups.get(i).equals(draft.group)) initial = i + 1;
+            }
+            picker = PrivacyProtection.show(new AlertDialog.Builder(activity).setTitle("首次保存到")
+                    .setSingleChoiceItems(labels, initial, (d, index) -> {
+                        draft.group = index == 0 ? null : groups.get(index - 1);
+                        refreshGroup(); d.dismiss();
+                    }).setNegativeButton("取消", null));
+            TransferDialogs.styleActions(picker, palette);
+        });
+        content.addView(groupButton, new LinearLayout.LayoutParams(-1, -2));
         retention=new Button(activity);
         retention.setId(R.id.add_account_retention);
         retention.setAllCaps(false);
@@ -115,13 +142,19 @@ final class AddAccountEditor {
             if(draft.saving) return;
             snapshotFields();
             try(AccountData values=AccountData.accountOnly(draft.account,draft.password)) {
-                setSaving(true);
-                draft.finished=false;
-                history.recordAccountOnly(values.account,values.password,"",draft.retention,id->{
-                    draft.savedId=id;
-                    draft.saving=false;
-                    draft.finished=true;
-                    if(draft.receive!=null) draft.receive.accept(id);
+                HistoryEntry victim = HistoryModel.replacement(history.entries(), values, System.currentTimeMillis());
+                confirm = OrganizationUi.confirmReplacement(activity, victim, selected -> {
+                    if (closed || activity.isDestroyed() || draft.saving) return;
+                    try (AccountData snapshot = AccountData.accountOnly(draft.account, draft.password)) {
+                        setSaving(true);
+                        draft.finished = false;
+                        history.saveConfirmed(snapshot, false, draft.retention, "", draft.group, selected, id -> {
+                            draft.savedId = id;
+                            draft.saving = false;
+                            draft.finished = true;
+                            if (draft.receive != null) draft.receive.accept(id);
+                        });
+                    }
                 });
             } catch(IllegalArgumentException error) { showError(error.getMessage()); }
         });
@@ -144,6 +177,10 @@ final class AddAccountEditor {
         return view;
     }
 
+    private void refreshGroup() {
+        groupButton.setText(groupButton.getContext().getString(R.string.organization_first_group, draft.group == null ? "未分组" : draft.group.name()));
+    }
+
     private void refreshRetention(Activity activity) {
         String label=draft.retention==null?activity.getString(R.string.history_retention_permanent):draft.retention.label();
         retention.setText(activity.getString(R.string.history_retention_first_save,label));
@@ -154,6 +191,7 @@ final class AddAccountEditor {
         account.setEnabled(!saving);
         password.setEnabled(!saving);
         retention.setEnabled(!saving);
+        groupButton.setEnabled(!saving);
         reveal.setEnabled(!saving);
         feedback.setVisibility(View.GONE);
         dialog.setCancelable(!saving);
@@ -186,6 +224,8 @@ final class AddAccountEditor {
     void close() {
         if(closed) return;
         closed=true;
+        if (confirm != null) confirm.dismiss();
+        if (picker != null) picker.dismiss();
         if(draft.receive==receive) draft.receive=null;
         account.setText("");
         password.setText("");

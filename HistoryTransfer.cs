@@ -6,17 +6,22 @@ using System.Security.Cryptography;
 
 namespace AccountSplit2FA
 {
-    // AVMX0001: magic(8), salt(16), IV(16), AES-CBC ciphertext, HMAC-SHA256(32).
+    // AVMX0001 / AVMX0002: magic(8), salt(16), IV(16), AES-CBC ciphertext, HMAC-SHA256(32).
     // PBKDF2-HMAC-SHA256, 210000 iterations, UTF-8 password, 64 bytes (AES key then MAC key).
     public static class HistoryTransfer
     {
         public const int MaxBytes = 2 * 1024 * 1024;
-        private static readonly byte[] Magic = Encoding.ASCII.GetBytes("AVMX0001");
+        private const string Legacy = "AVMX0001", Organized = "AVMX0002";
         private static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         public static byte[] Encrypt(IList<HistoryEntry> entries, string password)
         {
+            return Encrypt(entries, password, Catalog.Referenced(entries).Items.Count != 0);
+        }
+        public static byte[] Encrypt(IList<HistoryEntry> entries, string password, bool includeCategories)
+        {
             if (String.IsNullOrEmpty(password)) throw new FormatException("请输入文件密码。");
-            byte[] plain = Encode(entries), salt = new byte[16], iv = new byte[16], keys = null, aesKey = null, macKey = null;
+            byte[] magic = Encoding.ASCII.GetBytes(includeCategories ? Organized : Legacy);
+            byte[] plain = Encode(entries, includeCategories), salt = new byte[16], iv = new byte[16], keys = null, aesKey = null, macKey = null;
             try {
                 using (RandomNumberGenerator rng = RandomNumberGenerator.Create()) { rng.GetBytes(salt); rng.GetBytes(iv); }
                 keys = Derive(password, salt);
@@ -24,7 +29,7 @@ namespace AccountSplit2FA
                 byte[] encrypted;
                 using (Aes aes = Aes.Create()) { aes.Key = aesKey; aes.IV = iv; using (ICryptoTransform transform = aes.CreateEncryptor()) encrypted = transform.TransformFinalBlock(plain, 0, plain.Length); }
                 byte[] result = new byte[40 + encrypted.Length + 32];
-                Buffer.BlockCopy(Magic, 0, result, 0, 8); Buffer.BlockCopy(salt, 0, result, 8, 16); Buffer.BlockCopy(iv, 0, result, 24, 16); Buffer.BlockCopy(encrypted, 0, result, 40, encrypted.Length);
+                Buffer.BlockCopy(magic, 0, result, 0, 8); Buffer.BlockCopy(salt, 0, result, 8, 16); Buffer.BlockCopy(iv, 0, result, 24, 16); Buffer.BlockCopy(encrypted, 0, result, 40, encrypted.Length);
                 using (HMACSHA256 mac = new HMACSHA256(macKey)) { byte[] tag = mac.ComputeHash(result, 0, result.Length - 32); Buffer.BlockCopy(tag, 0, result, result.Length - 32, 32); }
                 if (result.Length > MaxBytes) throw new FormatException("导出内容过大。"); return result;
             } finally { Clear(plain); Clear(keys); Clear(aesKey); Clear(macKey); }
@@ -32,7 +37,8 @@ namespace AccountSplit2FA
         public static List<HistoryEntry> Decrypt(byte[] file, string password)
         {
             if (String.IsNullOrEmpty(password)) throw new FormatException("请输入文件密码。");
-            if (file.Length < 88 || file.Length > MaxBytes || (file.Length - 72) % 16 != 0 || Encoding.ASCII.GetString(file, 0, 8) != "AVMX0001") throw new FormatException("文件格式无效，请选择 .avmx 加密文件。");
+            string magic = file.Length < 8 ? "" : Encoding.ASCII.GetString(file, 0, 8);
+            if (file.Length < 88 || file.Length > MaxBytes || (file.Length - 72) % 16 != 0 || (magic != Legacy && magic != Organized)) throw new FormatException("文件格式无效，请选择 .avmx 加密文件。");
             byte[] keys = Derive(password, Part(file, 8, 16)), plain = null, aesKey = null, macKey = null;
             try {
                 macKey = Part(keys, 32, 32);
@@ -41,7 +47,7 @@ namespace AccountSplit2FA
                 if (different != 0) throw new FormatException("密码错误或文件已损坏。");
                 aesKey = Part(keys, 0, 32);
                 using (Aes aes = Aes.Create()) { aes.Key = aesKey; aes.IV = Part(file, 24, 16); using (ICryptoTransform transform = aes.CreateDecryptor()) plain = transform.TransformFinalBlock(file, 40, file.Length - 72); }
-                return Decode(plain);
+                return Decode(plain, magic == Organized);
             } catch (CryptographicException) { throw new FormatException("密码错误或文件已损坏。"); }
             finally { Clear(keys); Clear(plain); Clear(aesKey); Clear(macKey); }
         }
@@ -72,7 +78,7 @@ namespace AccountSplit2FA
             try { return new UTF8Encoding(false, true).GetString(bytes); }
             finally { Clear(bytes); }
         }
-        private static byte[] Encode(IList<HistoryEntry> entries)
+        private static byte[] Encode(IList<HistoryEntry> entries, bool includeCategories)
         {
             if (entries.Count < 1 || entries.Count > HistoryStore.Limit) throw new FormatException("请选择 1 至 10 条记录。");
             using (MemoryStream stream = new MemoryStream()) {
@@ -95,12 +101,13 @@ namespace AccountSplit2FA
                             Long(writer, (long)(e.RecognizedAtUtc - Epoch).TotalMilliseconds); Long(writer, e.ExpiresAtUtc.HasValue ? (long)(e.ExpiresAtUtc.Value - Epoch).TotalMilliseconds : 0);
                             writer.Write(e.Automatic); writer.Write(e.Pinned);
                         }
+                        if (includeCategories) CatalogCodec.Write(writer, Catalog.Referenced(entries), entries);
                     }
                     return stream.ToArray();
                 } finally { Array.Clear(stream.GetBuffer(), 0, (int)stream.Length); }
             }
         }
-        private static List<HistoryEntry> Decode(byte[] plain)
+        private static List<HistoryEntry> Decode(byte[] plain, bool includeCategories)
         {
             try {
                 using (BinaryReader reader = new BinaryReader(new MemoryStream(plain, false), Encoding.UTF8)) {
@@ -130,6 +137,7 @@ namespace AccountSplit2FA
                             entries.Add(new HistoryEntry(Guid.NewGuid(), account, password, otp.Secret, first, last, automatic, savedAt, type, otp.OtpKind, otp.Issuer, otp.Algorithm, otp.Digits, otp.Period, otp.Counter, type != InputKind.Secret, name, expiresAt, pinned));
                         }
                     }
+                    if (includeCategories) CatalogCodec.Read(reader, entries, true);
                     if (reader.BaseStream.Position != reader.BaseStream.Length) throw new FormatException("文件包含多余数据。"); return entries;
                 }
             } catch (EndOfStreamException) { throw new FormatException("文件内容不完整。"); }

@@ -43,7 +43,11 @@ public class HistoryManagementTest {
         assertThrows(IllegalArgumentException.class, () -> add(full, "extra", 300, 0));
         String id = entries.get(9).id;
         entries = HistoryModel.manage(entries, id, null, false, 300);
-        entries = add(entries, "extra", 301, 0);
+        try (AccountData extra = AccountParser.parse("extra----Demo----" + SECRET, null)) {
+            final List<HistoryEntry> candidates = entries;
+            assertThrows(IllegalArgumentException.class, () -> HistoryModel.record(candidates, extra, true, 301));
+            entries = HistoryModel.confirmedRecord(candidates, extra, true, 301, 0, "", new Catalog(), null, candidates.get(9));
+        }
         assertEquals(10, entries.size()); assertFalse(entries.stream().anyMatch(e -> e.id.equals(id)));
         String deleteId = entries.get(0).id;
         entries = HistoryModel.delete(entries, deleteId, 302);
@@ -62,10 +66,10 @@ public class HistoryManagementTest {
     }
     @Test public void v3UpgradeDefaultsToPermanentAndUnpinned() throws Exception {
         byte[] modern = HistoryCodec.encode(add(new ArrayList<>(), "legacy", 100, 0));
-        byte[] legacy = Arrays.copyOf(modern, modern.length - 9); legacy[7] = 3;
+        byte[] legacy = Arrays.copyOf(modern, modern.length - 9 - 3); legacy[7] = 3;
         HistoryEntry e = HistoryCodec.decode(legacy).get(0);
         assertEquals(0, e.expiresAt); assertFalse(e.pinned);
-        byte[] upgraded = HistoryCodec.encode(Collections.singletonList(e)); assertEquals(4, upgraded[7]);
+        byte[] upgraded = HistoryCodec.encode(Collections.singletonList(e)); assertEquals(5, upgraded[7]);
         assertEquals(e.originalText(), HistoryCodec.decode(upgraded).get(0).originalText());
     }
 }

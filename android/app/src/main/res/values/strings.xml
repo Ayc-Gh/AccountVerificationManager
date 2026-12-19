@@ -17,7 +17,7 @@
     <string name="guide_recognition_title">识别与验证码</string>
     <string name="guide_recognition">可拍照或上传二维码，也可粘贴账号记录、Base32 密钥或 Authenticator URI。账号记录按连续 3 个及以上符号自动分隔，也可手动指定，密码原文完整保留。\n\n纯密钥支持大小写、分组空白与标准填充。支持 otpauth://totp/ URI 的 SHA1、SHA256 或 SHA512，6 位或 8 位以及正整数周期，默认 SHA1／6 位／30 秒。HOTP 和批量迁移 URI 暂不支持。验证码按参数刷新，复制时重新计算。</string>
     <string name="guide_history_title">账号管理</string>
-    <string name="guide_history">可手动添加账号并选填密码，也可保存智能识别的记录。在本机加密保存最近 10 条记录，卸载会删除本机记录。可导出密码加密备份。“复制全部”包含已有的密钥，“整组”只复制可用的账号、密码和验证码。</string>
+    <string name="guide_history">可手动添加账号并选填密码，或从智能识别保存记录。点“管理分类”新建分组和标签，点卡片“分类”设置归属。最多 8 个自定义分组、20 个标签，每条可选 5 个标签。所有分组共用 10 条，满额时先确认替换。\n\n按名称、账号、服务、分组或标签搜索，多个词用空格分开。可按标签、保存期限、本机 2FA 和置顶状态组合筛选。“复制本条”只复制该条的可用信息和当前验证码。“复制全部”还可能包含密钥。\n\n多选导出仅列出当前结果。备份全部时先选“全部”并清除条件。兼容旧版导出会省略分类。卸载会删除记录和本机登录，请提前核对加密备份。</string>
     <string name="guide_login_title">账号登录</string>
     <string name="guide_login">解析和验证码离线运行。登录按需连接官方网页，可查看 ChatGPT / Codex 账号信息并生成 CPA 或 sub2api 文件。ChatGPT / Codex 的登录授权会绑定到这条历史记录并在本机加密保存，可在账号信息页退出登录。</string>
     <string name="login_one_time_autofill_unavailable">一次性自动填充需要 Android 12 或更高版本，请选择官方网页手动登录。</string>
@@ -102,4 +102,8 @@
     <string name="otp_replacement_parameters">新验证码 · %1$s</string>
     <string name="otp_grouped">%1$s %2$s</string>
     <string name="otp_countdown">%1$d 秒后更新</string>
+    <string name="organization_first_group">首次保存到 · %1$s</string>
+    <string name="organization_apply_count">应用 · %1$d 条</string>
+    <string name="organization_count">找到 %1$d 条</string>
+    <string name="organization_export_count">%1$s · %2$d 条</string>
 </resources>

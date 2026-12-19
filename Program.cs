@@ -47,7 +47,7 @@ namespace AccountSplit2FA
 
         internal static void Write(string value) { Clipboard.SetDataObject(CreatePayload(value), true); }
     }
-    public class MainForm : Form
+    public partial class MainForm : Form
     {
         private TextBox input, account, password, secret, manualSeparator;
         private Label status, codeLabel, countdown, resultBadge, autoHint, placeholder;
@@ -92,7 +92,7 @@ namespace AccountSplit2FA
             this.writeClipboard = writeClipboard;
             history = new HistoryStore(historyFile);
             loginSessions = new LoginSessionStore(history.FilePath);
-            Text = "账号验证管家 v1.10.5";
+            Text = "账号验证管家 v1.11.0";
             ClientSize = new Size(860, 660);
             MinimumSize = new Size(780, 660);
             StartPosition = FormStartPosition.CenterScreen; BackColor = Theme.Background;
@@ -118,7 +118,9 @@ namespace AccountSplit2FA
             KeyPreview = true;
             KeyDown += delegate(object sender, KeyEventArgs e) {
                 if (e.Control && e.KeyCode == Keys.Enter && !historyExpanded) { ParseInput(); e.SuppressKeyPress = true; }
-                if (e.KeyCode == Keys.Escape) { if (historyExpanded) SetHistoryPage(false); else ClearInput(); e.SuppressKeyPress = true; }
+                if (historyExpanded && searchBox.Composing) return;
+                if (historyExpanded && e.Control && e.KeyCode == Keys.K) { searchBox.Focus(); searchBox.SelectAll(); e.SuppressKeyPress = true; }
+                if (e.KeyCode == Keys.Escape) { if (historyExpanded) EscapeHistory(); else ClearInput(); e.SuppressKeyPress = true; }
             };
             Shown += delegate { input.Focus(); };
             timer = new Timer { Interval = 200 };
@@ -132,6 +134,7 @@ namespace AccountSplit2FA
             RefreshHistory(); timer.Start();
             FormClosed += delegate { timer.Stop(); timer.Dispose(); ResetResult(); input.Clear(); };
             managementMenu = new DeferredContextMenu(this);
+            groupsMenu = new DeferredContextMenu(this);
         }
         private Control CreateHeader()
         {
@@ -148,7 +151,10 @@ namespace AccountSplit2FA
             historyToggle.Height = 34; historyToggle.Anchor = AnchorStyles.Right | AnchorStyles.Top;
             historyToggle.Margin = new Padding(0, 8, 0, 0);
             historyToggle.Click += delegate { ToggleHistory(); };
-            header.Controls.Add(historyToggle, 2, 0); return header;
+            navigation = header;
+            historyCommands = OrganizationCommands();
+            header.Controls.Add(historyCommands, 2, 0);
+            return header;
         }
         private Control CreateInputCard()
         {
@@ -375,7 +381,7 @@ namespace AccountSplit2FA
                 string kind = data.InputKind == InputKind.Secret ? "纯 2FA 密钥" : data.InputKind == InputKind.AuthenticatorUri ? "Authenticator URI" : data.UsesUri ? "账号记录 + Authenticator URI" : "账号记录";
                 SetStatus("已识别 " + kind + (data.InputKind == InputKind.Record ? " · 分隔符 " + SeparatorPreview(data.FirstSeparator) + (data.FirstSeparator == data.LastSeparator ? "" : " / " + SeparatorPreview(data.LastSeparator)) : ""), false);
                 try {
-                    selectedRecord = history.RecordWithRetention(data, automatic, newRetention); newRetention = null; RefreshExpiryButton(); replaceOtp.Enabled = true; RefreshHistory();
+                    selectedRecord = SaveWithCapacity(this, data, automatic, newRetention, null); newRetention = null; RefreshExpiryButton(); replaceOtp.Enabled = true; RefreshHistory();
                     nextCode.Enabled = data.OtpKind == OtpKind.Hotp && data.Counter < UInt64.MaxValue;
                 } catch (InvalidOperationException error) { SetStatus(error.Message, true); }
                 catch (Exception error) { if (!HistoryFailure(error)) throw; SetStatus(error is FormatException ? error.Message : "解析成功，但历史记录保存失败；请检查本机历史文件。", true); }
@@ -489,46 +495,6 @@ namespace AccountSplit2FA
             SetCopyEnabled(true); lastStep = -1; UpdateCode(); ScheduleCodeFont();
         }
 
-        private Card CreateHistoryCard()
-        {
-            Card card = new Card { Dock = DockStyle.Fill, Margin = new Padding(0), Padding = new Padding(16) };
-            TableLayoutPanel layout = Table(1, 5); layout.Dock = DockStyle.Fill;
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-            TableLayoutPanel heading = Table(4, 1); heading.Dock = DockStyle.Fill;
-            heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            for (int i = 0; i < 3; i++) heading.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 108));
-            heading.Controls.Add(Label("账号管理", 12.5F, FontStyle.Bold, Theme.Ink), 0, 0);
-            addAccount = Button("添加账号", ButtonKind.Primary, 103);
-            addAccount.Dock = DockStyle.Fill; addAccount.Margin = new Padding(0, 0, 6, 0);
-            addAccount.Click += delegate { PromptAddAccount(); };
-            ActionButton import = Button("加密导入", ButtonKind.Secondary, 103), export = Button("多选导出", ButtonKind.Secondary, 103);
-            import.Dock = export.Dock = DockStyle.Fill;
-            import.Margin = new Padding(0, 0, 6, 0);
-            import.Click += delegate { ImportHistory(); }; export.Click += delegate { ExportHistory(); };
-            heading.Controls.Add(addAccount, 1, 0); heading.Controls.Add(import, 2, 0); heading.Controls.Add(export, 3, 0);
-            layout.Controls.Add(heading, 0, 0);
-            historyCount = Label("0 / 10 条 · 点击记录打开", 8.5F, FontStyle.Regular, Theme.Muted);
-            layout.Controls.Add(historyCount, 0, 1);
-            historyList = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, WrapContents = true,
-                FlowDirection = FlowDirection.LeftToRight, BackColor = Theme.Paper, Margin = new Padding(0) };
-            historyList.SizeChanged += delegate { ResizeHistoryItems(); };
-            layout.Controls.Add(historyList, 0, 2);
-            historyStatus = Label("名称与记录在本机加密保存", 8.5F, FontStyle.Regular, Theme.Muted); historyStatus.AutoEllipsis = true;
-            layout.Controls.Add(historyStatus, 0, 3);
-            clearHistory = Button("清空已保存记录", ButtonKind.Danger, 180); clearHistory.Dock = DockStyle.Fill;
-            clearHistory.Click += delegate {
-                if (MessageBox.Show(this, "清空所有已保存记录？已打开的当前记录也会清除。", "账号验证管家",
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-                try { history.Clear(); if (selectedRecord != null) InvalidateSavedResult(); RefreshHistory(); SetStatus("历史记录已清空", false); }
-                catch (Exception error) { if (!HistoryFailure(error)) throw; SetStatus("无法清空历史记录，请检查文件是否可写。", true); }
-            };
-            layout.Controls.Add(clearHistory, 0, 4); card.Controls.Add(layout); return card;
-        }
-
         private void ToggleHistory()
         {
             SetHistoryPage(!historyExpanded);
@@ -541,6 +507,8 @@ namespace AccountSplit2FA
         private void SetHistoryPage(bool visible)
         {
             historyExpanded = visible; mainPage.Visible = !visible; historyCard.Visible = visible;
+            ToggleCommands(visible);
+            if (!visible) { ClearView(true); ClearEditActions(); }
             if (visible) { historyCard.BringToFront(); contentHost.PerformLayout(); ResizeHistoryItems(); }
             else { mainPage.BringToFront(); input.Focus(); ScheduleCodeFont(); }
             historyToggle.Text = visible ? "返回解析" : "账号管理";
@@ -552,86 +520,67 @@ namespace AccountSplit2FA
             displayedHistory = history.Entries;
             IList<HistoryEntry> active = displayedHistory;
             Task.Run(delegate {
-                try { loginSessions.Prune(active, history.Find); }
+                try { loginSessions.Prune(active, new HistoryStore(history.FilePath).Find); }
                 catch (Exception error) { if (!HistoryFailure(error)) throw; }
             });
-            historyList.SuspendLayout();
-            while (historyList.Controls.Count > 0) { Control old = historyList.Controls[0]; historyList.Controls.RemoveAt(0); old.Dispose(); }
-            historyCount.Text = history.Entries.Count + " / 10 条 · 点击记录打开";
-            clearHistory.Enabled = history.Entries.Count > 0 || File.Exists(history.FilePath);
-            if (history.Entries.Count == 0) {
-                Label empty = Label("暂无已保存记录\r\n\r\n可添加账号，或从解析页识别并保存 2FA。", 9, FontStyle.Regular, Theme.Muted);
-                empty.Dock = DockStyle.None; empty.Height = 140; empty.TextAlign = ContentAlignment.MiddleCenter;
-                historyList.Controls.Add(empty);
-            }
-            foreach (HistoryEntry entry in history.Entries) historyList.Controls.Add(CreateHistoryItem(entry));
-            ResizeHistoryItems(); historyList.ResumeLayout();
-        }
-
-        private void ResizeHistoryItems()
-        {
-            if (historyList == null) return;
-            int available = Math.Max(180, historyList.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 2);
-            int columns = available >= 660 ? 2 : 1;
-            for (int i = 0; i < historyList.Controls.Count; i++) {
-                Control item = historyList.Controls[i];
-                bool empty = item is Label;
-                item.Width = empty ? available : (available - (columns - 1) * 8) / columns;
-                item.Margin = new Padding(0, 0, !empty && columns == 2 && i % 2 == 0 ? 8 : 0, 8);
-            }
+            displayedCatalog = history.Categories;
+            filter.Prune(displayedCatalog);
+            RenderOrganization();
         }
 
         private Control CreateHistoryItem(HistoryEntry entry)
         {
             bool named = entry.Name.Length > 0;
             bool selected = selectedRecord != null && entry.Id == selectedRecord.Id;
-            Card card = new Card { Height = 148, Padding = new Padding(6), Margin = new Padding(0, 0, 0, 8), Radius = 11,
-                FillColor = selected ? Theme.Sage : entry.Pinned ? Theme.Lavender : Theme.Surface,
-                BorderColor = selected ? Theme.Accent : Theme.Line };
+            Card card = new Card { Height = Px(136), Padding = new Padding(Px(8), Px(5), Px(8), Px(5)), Radius = 12,
+                FillColor = selected ? Theme.Sage : Theme.Paper, BorderColor = selected ? Theme.Accent : Theme.Line };
             card.Tag = entry.Id;
-            TableLayoutPanel content = Table(1, named ? 5 : 4); content.Dock = DockStyle.Fill;
-            content.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-            if (named) content.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
+            TableLayoutPanel content = Table(1, 5); content.Dock = DockStyle.Fill;
+            content.RowStyles.Add(new RowStyle(SizeType.Absolute, Px(23)));
+            content.RowStyles.Add(new RowStyle(SizeType.Absolute, Px(17)));
             content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            content.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-            content.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
-            TableLayoutPanel heading = Table(2, 1); heading.Dock = DockStyle.Fill;
-            heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); heading.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 44));
-            ActionButton open = Button(entry.DisplayName, ButtonKind.Ghost, 200); open.Dock = DockStyle.Fill; open.AlignLeft = true;
-            open.Font = Theme.Font(9, FontStyle.Bold); open.AccessibleName = "打开历史记录 " + entry.DisplayName;
+            content.RowStyles.Add(new RowStyle(SizeType.Absolute, Px(27)));
+            content.RowStyles.Add(new RowStyle(SizeType.Absolute, Px(28)));
+            TableLayoutPanel heading = Table(3, 1); heading.Dock = DockStyle.Fill;
+            heading.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            heading.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Px(102)));
+            heading.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Px(44)));
+            ActionButton open = Button((entry.Pinned ? "★  " : "") + entry.DisplayName, ButtonKind.Ghost, 200);
+            open.Dock = DockStyle.Fill; open.AlignLeft = true;
+            open.Font = Theme.Font(9.5F, FontStyle.Bold); open.AccessibleName = "打开历史记录 " + entry.DisplayName;
             open.Click += delegate { RestoreHistory(entry); }; heading.Controls.Add(open, 0, 0);
+            Label badge = RetentionBadge(entry); heading.Controls.Add(badge, 1, 0);
             ActionButton rename = Button(named ? "改名" : "命名", ButtonKind.Ghost, 44); rename.Dock = DockStyle.Fill;
             rename.Font = Theme.Font(8, FontStyle.Regular); rename.AccessibleName = "命名历史记录 " + entry.DisplayName;
-            rename.Click += delegate { PromptHistoryName(entry.Id); }; heading.Controls.Add(rename, 1, 0); content.Controls.Add(heading, 0, 0);
-            int row = 1;
-            if (named) {
-                Label identity = Label(entry.DefaultDisplayName, 8, FontStyle.Regular, Theme.Muted); identity.AutoEllipsis = true;
-                identity.Padding = new Padding(8, 0, 0, 0); identity.Click += delegate { RestoreHistory(entry); }; content.Controls.Add(identity, 0, row++);
-            }
-            Label time = Label(entry.RecognizedAtUtc.ToLocalTime().ToString("MM-dd HH:mm") + "  ·  已加密保存" +
-                (entry.HasOtp ? "" : "  ·  未设置 2FA"), 8, FontStyle.Regular, Theme.Muted);
-            time.Padding = new Padding(8, 0, 0, 0); time.Click += delegate { RestoreHistory(entry); }; content.Controls.Add(time, 0, row++);
+            rename.Click += delegate { PromptHistoryName(entry.Id); }; heading.Controls.Add(rename, 2, 0);
+            content.Controls.Add(heading, 0, 0);
+            string hint = named ? entry.DefaultDisplayName : entry.RecognizedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm") + "  ·  已加密保存";
+            Label identity = Label(hint + (entry.HasOtp ? "" : "  ·  未设置 2FA"), 8, FontStyle.Regular, Theme.Muted);
+            identity.AutoEllipsis = true; identity.Padding = new Padding(Px(8), 0, 0, 0);
+            identity.Click += delegate { RestoreHistory(entry); }; content.Controls.Add(identity, 0, 1);
+            content.Controls.Add(PlacementRow(entry), 0, 2);
+            int row = 3;
             int[] copyKinds = entry.HasOtp ? new int[] { 0, 1, 2, 3 } :
                 entry.Password.Length > 0 ? new int[] { 0, 1, 3 } : new int[] { 0, 3 };
             TableLayoutPanel actions = Table(copyKinds.Length, 1); actions.Dock = DockStyle.Fill;
             for (int i = 0; i < copyKinds.Length; i++) actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / copyKinds.Length));
-            string[] captions = { "账号", "密码", "验证码", "整组" };
+            string[] captions = { "账号", "密码", "验证码", "复制本条" };
             for (int i = 0; i < copyKinds.Length; i++) {
                 int kind = copyKinds[i]; ActionButton copy = Button(captions[kind], ButtonKind.Copy, 48); copy.Dock = DockStyle.Fill;
                 copy.Font = Theme.Font(8, FontStyle.Regular); copy.Margin = new Padding(1, 0, 1, 0);
-                copy.AccessibleName = "已保存记录 " + entry.DisplayName + " 复制" + captions[kind];
+                copy.AccessibleName = "已保存记录 " + entry.DisplayName + (kind == 3 ? " " : " 复制") + captions[kind];
                 copy.Enabled = kind == 0 ? entry.Account.Length > 0 : kind == 1 ? entry.Password.Length > 0 : true;
                 copy.Click += delegate { CopyHistory(entry.Id, kind, captions[kind], copy); };
                 actions.Controls.Add(copy, i, 0);
             }
             content.Controls.Add(actions, 0, row++);
-            ActionButton manage = Button((entry.Pinned ? "已置顶 · " : "") + (entry.ExpiresAtUtc.HasValue ? "到期 " + entry.ExpiresAtUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "永久保留") + "  ·  管理", ButtonKind.Ghost, 300);
+            ActionButton manage = Button((entry.ExpiresAtUtc.HasValue ? "到期 " + entry.ExpiresAtUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "永久保留") + "  ·  管理", ButtonKind.Ghost, 300);
             manage.Dock = DockStyle.Fill; manage.Font = Theme.Font(8, FontStyle.Regular); manage.AlignLeft = true;
             manage.AccessibleName = "管理历史记录 " + entry.DisplayName;
             manage.Click += delegate { PromptManagement(entry.Id, manage); };
             TableLayoutPanel management = Table(2, 1); management.Dock = DockStyle.Fill;
             management.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            management.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104));
+            management.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Px(104)));
             ActionButton accountInfo = Button("账号信息与登录", ButtonKind.Secondary, 104);
             accountInfo.Dock = DockStyle.Fill; accountInfo.Font = Theme.Font(8, FontStyle.Regular);
             accountInfo.AccessibleName = "账号信息与登录 " + entry.DisplayName;
@@ -646,9 +595,9 @@ namespace AccountSplit2FA
         private void PromptAddAccount()
         {
             HistoryEntry saved = null;
-            using (AddAccountDialog dialog = new AddAccountDialog(delegate(string accountText, string passwordText, RetentionPeriod retention) {
+            using (AddAccountDialog dialog = new AddAccountDialog(displayedCatalog, filter.GroupId, delegate(Form owner, string accountText, string passwordText, RetentionPeriod retention, Category group) {
                 using (AccountData entry = AccountData.CreateAccountOnly(accountText, passwordText))
-                    saved = history.RecordWithRetention(entry, false, retention);
+                    saved = SaveWithCapacity(owner, entry, false, retention, group);
             })) {
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
             }
@@ -660,7 +609,10 @@ namespace AccountSplit2FA
                 historyList.ScrollControlIntoView(row);
                 break;
             }
-            SetStatus("账号已加密保存。", false);
+            ClearEditActions();
+            bool hidden = !VisibleEntries().Exists(e => e.Id == saved.Id);
+            if (hidden) ShowEditActions(null, saved);
+            SetStatus(hidden ? "账号已保存，当前条件下不可见。" : "账号已加密保存。", false);
         }
 
         private void TransferError(Exception error)
@@ -672,23 +624,23 @@ namespace AccountSplit2FA
             if (transferBusy) { SetStatus("正在处理文件，请稍候。", false); return; }
             try {
                 history.Load(); List<HistoryEntry> selected;
-                using (TransferSelectionDialog selection = new TransferSelectionDialog("选择导出的历史记录", history.Entries)) { if (selection.ShowDialog(this) != DialogResult.OK) return; selected = selection.Selected; }
+                AccountFilter exportFilter = filter.Copy();
+                List<HistoryEntry> visible = exportFilter.Select(history.Entries, DateTime.UtcNow);
+                if (visible.Count == 0) { SetStatus("当前没有可导出的账号。", true); return; }
+                bool includeCategories;
+                using (TransferSelectionDialog selection = new TransferSelectionDialog("选择导出的账号", visible, true)) {
+                    if (selection.ShowDialog(this) != DialogResult.OK) return;
+                    selected = selection.Selected; includeCategories = selection.IncludeCategories;
+                }
                 string password;
                 using (TransferPasswordDialog prompt = new TransferPasswordDialog(true)) { if (prompt.ShowDialog(this) != DialogResult.OK) return; password = prompt.Password; }
                 string path;
                 using (SaveFileDialog picker = new SaveFileDialog { Title = "保存加密历史文件", Filter = "加密历史文件|*.avmx", FileName = "账号验证管家-" + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".avmx", DefaultExt = "avmx" }) { if (picker.ShowDialog(this) != DialogResult.OK) return; path = picker.FileName; }
-                // Re-read all selected IDs from the same snapshot after modal interaction.
-                history.Load();
-                List<HistoryEntry> current = new List<HistoryEntry>(history.Entries);
-                for (int i = 0; i < selected.Count; i++)
-                {
-                    Guid id = selected[i].Id;
-                    selected[i] = current.Find(entry => entry.Id == id);
-                    if (selected[i] == null) throw new FormatException("所选记录已到期或被删除，请重新选择。");
-                }
+                selected = history.ForExport(selected, exportFilter);
                 transferBusy = true; SetStatus("正在加密导出…", false);
                 Task.Factory.StartNew(delegate {
-                    byte[] encrypted = HistoryTransfer.Encrypt(selected, password); string temporary = path + ".tmp." + Guid.NewGuid().ToString("N");
+                    byte[] encrypted = HistoryTransfer.Encrypt(selected, password, includeCategories);
+                    new HistoryStore(history.FilePath).ForExport(selected, exportFilter); string temporary = path + ".tmp." + Guid.NewGuid().ToString("N");
                     try {
                         using (FileStream file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                         {
@@ -735,12 +687,12 @@ namespace AccountSplit2FA
         }
         private bool HistoryRowsChanged(IList<HistoryEntry> entries)
         {
-            if (displayedHistory.Count != entries.Count) return true;
+            if (displayedHistory.Count != entries.Count || !displayedCatalog.Same(history.Categories)) return true;
             for (int i = 0; i < entries.Count; i++) {
                 HistoryEntry shown = displayedHistory[i], current = entries[i];
                 if (shown.Id != current.Id || shown.Name != current.Name || shown.Pinned != current.Pinned ||
                     shown.ExpiresAtUtc != current.ExpiresAtUtc || shown.RecognizedAtUtc != current.RecognizedAtUtc ||
-                    !shown.HasSameCredentials(current)) return true;
+                    !shown.HasSameCredentials(current) || !shown.Placement.Same(current.Placement)) return true;
             }
             return false;
         }
@@ -764,6 +716,8 @@ namespace AccountSplit2FA
                     SynchronizeSelectedRecord(selected);
                 }
                 if (force || HistoryRowsChanged(entries)) RefreshHistory();
+                else if (historyExpanded && (DateTime.UtcNow >= nextDueRefresh || DateTime.UtcNow < previousViewTime)) RenderOrganization();
+                if (editedAfter != null && (DateTime.UtcNow > editUntil || editedAfter.IsExpired(DateTime.UtcNow))) ClearEditActions();
             } catch (Exception error) {
                 if (!HistoryFailure(error)) throw;
                 if (selectedRecord != null && selectedRecord.IsExpired(DateTime.UtcNow)) InvalidateSavedResult();
@@ -882,7 +836,7 @@ namespace AccountSplit2FA
         {
             try {
                 HistoryEntry current = history.Find(id);
-                if (current == null) throw new InvalidOperationException("历史记录已更新，请重新展开历史面板。");
+                if (current == null || (historyExpanded && !VisibleEntries().Exists(e => e.Id == id))) throw new InvalidOperationException("记录已过期或不再符合当前条件，请刷新后重试。");
                 if (kind == 2 && !current.HasOtp) { SetStatus("此账号未设置 2FA。", true); return; }
                 if (kind == 1 && current.Password.Length == 0) { SetStatus("此账号未保存密码。", true); return; }
                 string value = kind == 0 ? current.Account : kind == 1 ? current.Password :
@@ -899,13 +853,15 @@ namespace AccountSplit2FA
         private readonly TextBox accountInput, passwordInput;
         private readonly Label feedback;
         private readonly ActionButton save, cancel, expiry;
-        private readonly Action<string, string, RetentionPeriod> commit;
+        private readonly Action<Form, string, string, RetentionPeriod, Category> commit;
+        private readonly ComboBox groupBox;
+        private readonly List<Category> groups;
         private RetentionPeriod retention;
 
-        public AddAccountDialog(Action<string, string, RetentionPeriod> commit)
+        internal AddAccountDialog(Catalog catalog, Guid? scope, Action<Form, string, string, RetentionPeriod, Category> commit)
         {
             this.commit = commit;
-            Text = "添加账号"; ClientSize = new Size(472, 338); Font = Theme.Font(10, FontStyle.Regular);
+            Text = "添加账号"; ClientSize = new Size(472, 388); Font = Theme.Font(10, FontStyle.Regular);
             AutoScaleDimensions = new SizeF(96, 96); AutoScaleMode = AutoScaleMode.Dpi;
             FormBorderStyle = FormBorderStyle.FixedDialog; StartPosition = FormStartPosition.CenterParent;
             BackColor = Theme.Background; ShowInTaskbar = false; MaximizeBox = MinimizeBox = false;
@@ -929,10 +885,17 @@ namespace AccountSplit2FA
                     expiry.Text = retention == null ? "保存期限：永久" : "保存期限：" + retention.Label;
                 })) dialog.ShowDialog(this);
             };
-            feedback = Caption("", new Rectangle(207, 230, 241, 43), Theme.Danger);
-            cancel = new ActionButton { Text = "取消", Kind = ButtonKind.Secondary, Bounds = new Rectangle(238, 284, 96, 36), TabIndex = 4 };
+            groups = new List<Category>(catalog.Groups);
+            groupBox = new ComboBox { AccessibleName = "所属分组", Bounds = new Rectangle(207, 236, 241, 32),
+                DropDownStyle = ComboBoxStyle.DropDownList, TabIndex = 4, BackColor = Theme.Paper, ForeColor = Theme.Ink };
+            groupBox.Items.Add("未分组");
+            foreach (Category group in groups) groupBox.Items.Add("分组 · " + group.Name);
+            groupBox.SelectedIndex = groups.FindIndex(g => g.Id == scope) + 1;
+            Controls.Add(groupBox);
+            feedback = Caption("", new Rectangle(24, 273, 424, 48), Theme.Danger);
+            cancel = new ActionButton { Text = "取消", Kind = ButtonKind.Secondary, Bounds = new Rectangle(238, 334, 96, 36), TabIndex = 5 };
             cancel.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
-            save = new ActionButton { Text = "保存账号", Kind = ButtonKind.Primary, Bounds = new Rectangle(344, 284, 104, 36), TabIndex = 5 };
+            save = new ActionButton { Text = "保存账号", Kind = ButtonKind.Primary, Bounds = new Rectangle(344, 334, 104, 36), TabIndex = 6 };
             save.Click += delegate { Save(); };
             Controls.AddRange(new Control[] { expiry, feedback, cancel, save });
             accountInput.TextChanged += delegate { UpdateActions(); };
@@ -966,7 +929,7 @@ namespace AccountSplit2FA
         {
             if (!save.Enabled) return;
             try {
-                commit(accountInput.Text, passwordInput.Text, retention);
+                commit(this, accountInput.Text, passwordInput.Text, retention, groupBox.SelectedIndex <= 0 ? null : groups[groupBox.SelectedIndex - 1]);
                 DialogResult = DialogResult.OK; Close();
             } catch (InvalidOperationException error) { feedback.Text = error.Message; }
             catch (FormatException error) { feedback.Text = error.Message; }
@@ -1188,6 +1151,8 @@ namespace AccountSplit2FA
     internal class ActionButton : Control
     {
         public ButtonKind Kind; public ButtonGlyph Glyph; public bool AlignLeft;
+        internal int TagColor = -1;
+        internal bool Chosen;
         private bool hovered, pressed, copied; private Timer copiedTimer;
         public ActionButton()
         {
@@ -1224,6 +1189,10 @@ namespace AccountSplit2FA
                 case ButtonKind.Selected: fill = Theme.Paper; ink = Theme.LavenderInk; border = Theme.Line; break;
                 case ButtonKind.Danger: fill = hovered || pressed ? Theme.Lavender : Color.Transparent; ink = Theme.Danger; break;
             }
+            if (TagColor >= 0 && Enabled) {
+                fill = OrganizerStyle.Fills[TagColor]; ink = OrganizerStyle.Inks[TagColor];
+                if (hovered || Chosen) border = ink;
+            }
             if (!Enabled) { fill = Kind == ButtonKind.OnDark ? Theme.AccentHover : Kind == ButtonKind.Ghost ? Color.Transparent : Theme.Surface; ink = Kind == ButtonKind.OnDark ? Theme.OnDarkMuted : Theme.DisabledInk; border = Color.Transparent; }
             if (copied && Enabled) ink = Kind == ButtonKind.Primary ? Theme.Paper : Theme.Accent;
             using (GraphicsPath path = Shapes.Round(new RectangleF(1, 1, Width - 2, Height - 2), 8)) {
@@ -1232,11 +1201,11 @@ namespace AccountSplit2FA
                 if (Focused && ShowFocusCues) using (Pen pen = new Pen(Kind == ButtonKind.Primary ? Theme.OnDarkMuted : Theme.Focus, 1.6F)) e.Graphics.DrawPath(pen, path);
             }
             string caption = copied ? (Width < 90 ? "已复制" : "已复制成功") : Text; ButtonGlyph glyph = copied ? ButtonGlyph.None : Glyph;
-            int gap = glyph == ButtonGlyph.None ? 0 : 23; Size size = TextRenderer.MeasureText(caption, Font, new Size(Width, Height), TextFormatFlags.NoPadding);
-            int x = AlignLeft ? 8 : (Width - size.Width - gap) / 2;
+            int gap = glyph == ButtonGlyph.None ? 0 : 23; Size size = TextRenderer.MeasureText(caption, Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            int x = AlignLeft ? 8 : Math.Max(3, (Width - size.Width - gap) / 2);
             if (glyph != ButtonGlyph.None) DrawGlyph(e.Graphics, glyph, new RectangleF(x, (Height - 15) / 2F, 15, 15), ink);
-            TextRenderer.DrawText(e.Graphics, caption, Font, new Rectangle(x + gap, 0, AlignLeft ? Math.Max(1, Width - x - gap - 8) : size.Width + 2, Height), ink,
-                TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            TextRenderer.DrawText(e.Graphics, caption, Font, new Rectangle(x + gap, 0, Math.Max(1, Width - x - gap - (AlignLeft ? 8 : 2)), Height), ink,
+                TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
         private static void DrawGlyph(Graphics g, ButtonGlyph glyph, RectangleF r, Color ink)
         {

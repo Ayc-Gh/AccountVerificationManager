@@ -3,6 +3,7 @@ package cn.local.accountmanager.core;
 public final class HistoryEntry {
     public static final int NAME_LIMIT = 40;
     public final String name;
+    public final Placement placement;
     public final long expiresAt;
     public final boolean pinned;
     public boolean expired(long now) { return expiresAt > 0 && expiresAt <= now; }
@@ -26,6 +27,11 @@ public final class HistoryEntry {
     }
     public HistoryEntry(String id, String account, String password, String secret, String first, String last, boolean automatic, long time,
                         AccountData.Kind kind, String issuer, OtpParameters otp, String name, long expiresAt, boolean pinned) {
+        this(id, account, password, secret, first, last, automatic, time, kind, issuer, otp, name, expiresAt, pinned, Placement.EMPTY);
+    }
+    private HistoryEntry(String id, String account, String password, String secret, String first, String last, boolean automatic, long time,
+                        AccountData.Kind kind, String issuer, OtpParameters otp, String name, long expiresAt, boolean pinned, Placement placement) {
+        this.placement = placement;
         if (expiresAt < 0) throw new IllegalArgumentException("到期时间无效。");
         if (kind == AccountData.Kind.ACCOUNT_ONLY) {
             AccountData.validateAccountOnly(account, password, secret, first, last, issuer, otp);
@@ -49,10 +55,21 @@ public final class HistoryEntry {
         return name;
     }
     public HistoryEntry withName(String value) {
-        return new HistoryEntry(id, account, password, secret, firstSeparator, lastSeparator, automatic, recognizedAt, kind, issuer, otp, value, expiresAt, pinned);
+        return new HistoryEntry(id, account, password, secret, firstSeparator, lastSeparator, automatic, recognizedAt, kind, issuer, otp, value, expiresAt, pinned, placement);
     }
     public HistoryEntry withManagement(long expires, boolean pin) {
-        return new HistoryEntry(id, account, password, secret, firstSeparator, lastSeparator, automatic, recognizedAt, kind, issuer, otp, name, expires, pin);
+        return new HistoryEntry(id, account, password, secret, firstSeparator, lastSeparator, automatic, recognizedAt, kind, issuer, otp, name, expires, pin, placement);
+    }
+    public HistoryEntry withPlacement(Placement value) {
+        return new HistoryEntry(id, account, password, secret, firstSeparator, lastSeparator, automatic, recognizedAt, kind, issuer, otp, name, expiresAt, pinned, value);
+    }
+    public boolean sameForExport(HistoryEntry other) {
+        return other != null && id.equals(other.id) && kind == other.kind && automatic == other.automatic
+                && recognizedAt == other.recognizedAt
+                && account.equals(other.account) && password.equals(other.password) && secret.equals(other.secret)
+                && issuer.equals(other.issuer) && java.util.Objects.equals(otp, other.otp)
+                && firstSeparator.equals(other.firstSeparator) && lastSeparator.equals(other.lastSeparator)
+                && name.equals(other.name) && placement.equals(other.placement) && expiresAt == other.expiresAt && pinned == other.pinned;
     }
     public static HistoryEntry fromData(String id, AccountData data, boolean automatic, long time) {
         return new HistoryEntry(id, data.account, data.password, data.secret, data.firstSeparator, data.lastSeparator,

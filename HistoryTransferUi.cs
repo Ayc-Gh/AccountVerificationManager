@@ -11,7 +11,9 @@ namespace AccountSplit2FA
         private readonly List<HistoryEntry> entries;
         private readonly Label selectionStatus;
         public List<HistoryEntry> Selected { get; private set; }
-        public TransferSelectionDialog(string title, IList<HistoryEntry> source)
+        private readonly CheckBox legacy;
+        internal bool IncludeCategories { get { return !legacy.Checked && Selected.Exists(e => !e.Placement.IsEmpty); } }
+        public TransferSelectionDialog(string title, IList<HistoryEntry> source, bool exporting = false)
         {
             Text = title; Font = Theme.Font(10, FontStyle.Regular); ClientSize = new Size(528, 451); BackColor = Theme.Background;
             AutoScaleDimensions = new SizeF(96, 96); AutoScaleMode = AutoScaleMode.Dpi;
@@ -20,11 +22,14 @@ namespace AccountSplit2FA
             entries = new List<HistoryEntry>(); foreach (HistoryEntry e in source) if (!e.IsExpired(DateTime.UtcNow)) entries.Add(e);
             Controls.Add(new Label { Text = title, Bounds = new Rectangle(24, 18, 480, 33), Font = Theme.Font(16, FontStyle.Bold), ForeColor = Theme.Ink, UseMnemonic = false });
             Controls.Add(new Label { Text = "备份包含账号、密码、2FA 密钥、otpauth 链接及历史设置。\n导入时保留本机的重复记录，已到期的记录会跳过。", Bounds = new Rectangle(24, 56, 480, 51), ForeColor = Theme.Muted });
-            Card records = new Card { Bounds = new Rectangle(24, 111, 480, 250), Padding = new Padding(12, 10, 12, 10), FillColor = Theme.Paper, Radius = 12 };
+            Card records = new Card { Bounds = new Rectangle(24, 111, 480, exporting ? 209 : 250), Padding = new Padding(12, 10, 12, 10), FillColor = Theme.Paper, Radius = 12 };
             list = new CheckedListBox { CheckOnClick = true, Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, HorizontalScrollbar = true,
                 IntegralHeight = false, BackColor = Theme.Paper, ForeColor = Theme.Ink, AccessibleName = "可选历史记录" };
-            foreach (HistoryEntry e in entries) list.Items.Add(e.DisplayName + (e.Pinned ? " · 已置顶" : "") + (e.ExpiresAtUtc.HasValue ? " · " + e.ExpiresAtUtc.Value.ToLocalTime().ToString("MM-dd HH:mm") + " 到期" : " · 永久"), false);
+            foreach (HistoryEntry e in entries) list.Items.Add(e.DisplayName + " · " + e.Placement.GroupName + (e.Pinned ? " · 已置顶" : "") + (e.ExpiresAtUtc.HasValue ? " · " + e.ExpiresAtUtc.Value.ToLocalTime().ToString("MM-dd HH:mm") + " 到期" : " · 永久"), false);
             records.Controls.Add(list); Controls.Add(records);
+            legacy = new CheckBox { Text = "兼容 1.10.x 旧版（省略分组和标签）", Bounds = new Rectangle(24, 327, 480, 32),
+                ForeColor = Theme.Ink, BackColor = Theme.Background, Visible = exporting };
+            Controls.Add(legacy);
             selectionStatus = new Label { Bounds = new Rectangle(24, 368, 480, 22), ForeColor = Theme.Muted };
             Controls.Add(selectionStatus);
             ShowCount(0);
@@ -32,14 +37,21 @@ namespace AccountSplit2FA
                 int change = (args.NewValue == CheckState.Checked ? 1 : 0) - (args.CurrentValue == CheckState.Checked ? 1 : 0);
                 ShowCount(list.CheckedItems.Count + change);
             };
-            ActionButton all = new ActionButton { Text = "全选 / 取消", AccessibleName = "全选或取消全选", Kind = ButtonKind.Secondary, Bounds = new Rectangle(24, 395, 130, 36) };
-            all.Click += delegate { bool check = list.CheckedItems.Count != list.Items.Count; for (int i = 0; i < list.Items.Count; i++) list.SetItemChecked(i, check); };
+            ActionButton all = new ActionButton { Text = exporting ? "全选当前结果" : "全选 / 取消", AccessibleName = exporting ? "全选当前结果或取消" : "全选或取消全选", Kind = ButtonKind.Secondary, Bounds = new Rectangle(24, 395, 130, 36) };
+            all.Click += delegate { bool check = list.CheckedItems.Count != list.Items.Count; for (int i = 0; i < list.Items.Count; i++) list.SetItemChecked(i, check); if (exporting) all.Text = check ? "取消全选" : "全选当前结果"; };
             ActionButton cancel = new ActionButton { Text = "取消", AccessibleName = "取消", Kind = ButtonKind.Ghost, Bounds = new Rectangle(268, 395, 108, 36) };
             cancel.Click += delegate { Close(); };
             ActionButton ok = new ActionButton { Text = "继续", AccessibleName = "继续", Kind = ButtonKind.Primary, Bounds = new Rectangle(394, 395, 110, 36) };
             ok.Click += delegate {
                 Selected = new List<HistoryEntry>();
-                foreach (int i in list.CheckedIndices) if (!entries[i].IsExpired(DateTime.UtcNow)) Selected.Add(entries[i]);
+                foreach (int i in list.CheckedIndices) {
+                    if (entries[i].IsExpired(DateTime.UtcNow)) {
+                        selectionStatus.Text = "所选记录已到期，请取消勾选后重试。";
+                        selectionStatus.ForeColor = Theme.Danger;
+                        return;
+                    }
+                    Selected.Add(entries[i]);
+                }
                 if (Selected.Count == 0) {
                     selectionStatus.Text = "请选择至少一条未到期记录。";
                     selectionStatus.ForeColor = Theme.Danger;

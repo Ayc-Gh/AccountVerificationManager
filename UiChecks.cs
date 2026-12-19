@@ -10,7 +10,7 @@ using System.Windows.Forms;
 using AccountSplit2FA;
 
 // Integration checks use only this test process's form and synthetic data.
-internal static class UiChecks
+internal static partial class UiChecks
 {
     private static int passed;
     private static WindowsFormsSynchronizationContext uiContext;
@@ -645,7 +645,7 @@ internal static class UiChecks
     }
     private static void CheckReplacementDialog(string checks, HistoryStore store)
     {
-        using (AccountData data = AccountParser.Parse("replace@example.com| *Demo|Password* |" + Secret, "|")) store.Record(data, false);
+        using (AccountData data = AccountParser.Parse("replace@example.com| *Demo|Password* |" + Secret, "|")) store.SaveConfirmed(data, false, null, null, store.Entries.Count == 10 ? store.Entries[9] : null);
         HistoryEntry entry = store.Rename(store.Entries[0].Id, "工作邮箱");
         bool fail = true;
         using (OtpReplaceDialog dialog = new OtpReplaceDialog(entry, delegate(string text) { if (fail) throw new IOException("synthetic failure"); store.ReplaceOtp(entry, text); })) {
@@ -931,7 +931,7 @@ internal static class UiChecks
             Check(row != null, "account row is listed in management");
             TableLayoutPanel content = (TableLayoutPanel)row.Controls[0];
             TableLayoutPanel quick = (TableLayoutPanel)content.GetControlFromPosition(0, content.RowCount - 2);
-            Check(quick.ColumnCount == 3 && quick.GetControlFromPosition(2, 0).Text == "整组", "unseeded record offers account, password and group without an OTP action");
+            Check(quick.ColumnCount == 3 && quick.GetControlFromPosition(2, 0).Text == "复制本条", "unseeded record offers account, password and group without an OTP action");
             Preview(form, checks, "windows-account-management.png");
             typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(quick.GetControlFromPosition(2, 0), new object[] { EventArgs.Empty });
             Check(copied == "账号：" + email + "\r\n密码：" + exactPassword, "group copy preserves exact password and omits missing 2FA");
@@ -1084,8 +1084,8 @@ internal static class UiChecks
         {
             HistoryStore store = new HistoryStore(path);
             for (int i = 1; i <= 12; i++)
-                using (AccountData data = AccountParser.Parse("demo" + i + "@example.com------Test%_Password*=====" + Secret)) store.Record(data, true);
-            using (AccountData data = AccountParser.Parse("manual@example.com|***Keep|Symbols***|" + Secret, "|")) store.Record(data, false);
+                using (AccountData data = AccountParser.Parse("demo" + i + "@example.com------Test%_Password*=====" + Secret)) store.SaveConfirmed(data, true, null, null, store.Entries.Count == 10 ? store.Entries[9] : null);
+            using (AccountData data = AccountParser.Parse("manual@example.com|***Keep|Symbols***|" + Secret, "|")) store.SaveConfirmed(data, false, null, null, store.Entries[9]);
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
             uiContext = new WindowsFormsSynchronizationContext();
@@ -1095,6 +1095,7 @@ internal static class UiChecks
                 "sensitive copy uses Unicode and excludes the payload from system clipboard history and synchronization");
             using (MainForm form = new MainForm(path))
             {
+                form.ConfirmReplacement = victim => true;
                 form.CreateControl(); Layout(form);
                 form.StartPosition = FormStartPosition.Manual; form.Location = new System.Drawing.Point(-20000, -20000);
                 form.Show(); Application.DoEvents(); Layout(form);
@@ -1199,6 +1200,7 @@ internal static class UiChecks
             CheckHistoryManagement(checks, path);
             CheckAccountManagement(checks, folder);
             CheckSharedHistory(folder);
+            CheckOrganizationUi(checks, folder);
             CheckContextMenuLifetime(path);
             CheckLoginDialog(checks, store);
             CheckLoginRecordCopy(checks, folder);

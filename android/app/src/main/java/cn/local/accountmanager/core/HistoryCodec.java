@@ -8,10 +8,13 @@ public final class HistoryCodec {
     public static final int MAX_BYTES = 2 * 1024 * 1024;
     private HistoryCodec() {}
     public static byte[] encode(List<HistoryEntry> entries) throws IOException {
+        return encode(entries, Catalog.referenced(entries));
+    }
+    public static byte[] encode(List<HistoryEntry> entries, Catalog catalog) throws IOException {
         if (entries.size() > HistoryModel.LIMIT) throw new IOException("历史记录数量异常。");
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(bytes)) {
-            out.writeInt(0x41564D48); out.writeInt(4); out.writeInt(entries.size());
+            out.writeInt(0x41564D48); out.writeInt(5); out.writeInt(entries.size());
             for (HistoryEntry e : entries) {
                 writeText(out, e.id); writeText(out, e.account); writeText(out, e.password); writeText(out, e.secret);
                 writeText(out, e.firstSeparator); writeText(out, e.lastSeparator);
@@ -22,16 +25,21 @@ public final class HistoryCodec {
                 out.writeInt(e.hasOtp() ? e.otp.period : 0);
                 writeText(out, e.name); out.writeLong(e.expiresAt); out.writeBoolean(e.pinned);
             }
+            CatalogCodec.write(out, catalog, entries);
         }
         if (bytes.size() > MAX_BYTES) throw new IOException("历史记录内容过大。");
         return bytes.toByteArray();
     }
+    public record Snapshot(List<HistoryEntry> entries, Catalog catalog) {}
     public static List<HistoryEntry> decode(byte[] bytes) throws IOException {
+        return decodeSnapshot(bytes).entries();
+    }
+    public static Snapshot decodeSnapshot(byte[] bytes) throws IOException {
         if (bytes.length > MAX_BYTES) throw new IOException("历史记录内容过大。");
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes))) {
             if (in.readInt() != 0x41564D48) throw new IOException("历史记录格式无效。");
             int version = in.readInt();
-            if (version < 1 || version > 4) throw new IOException("历史记录版本不兼容。");
+            if (version < 1 || version > 5) throw new IOException("历史记录版本不兼容。");
             int count = in.readInt();
             if (count < 0 || count > HistoryModel.LIMIT) throw new IOException("历史记录数量异常。");
             List<HistoryEntry> result = new ArrayList<>();
@@ -63,8 +71,9 @@ public final class HistoryCodec {
                     result.add(HistoryEntry.fromData(id, data, automatic, time).withName(name).withManagement(expires, pinned));
                 }
             }
+            Catalog catalog = version >= 5 ? CatalogCodec.read(in, result, false) : new Catalog();
             if (in.available() != 0) throw new IOException("历史记录包含无效内容。");
-            return result;
+            return new Snapshot(result, catalog);
         } catch (IllegalArgumentException e) { throw new IOException("历史记录字段无效。", e); }
     }
     private static void writeText(DataOutputStream out, String text) throws IOException {

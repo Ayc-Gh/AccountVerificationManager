@@ -46,4 +46,12 @@
     <item name="replace_otp_upload" type="id" />
     <item name="replace_otp_paste" type="id" />
     <item name="replace_otp_old_copy" type="id" />
+    <item name="organization_search" type="id" />
+    <item name="organization_filter" type="id" />
+    <item name="organization_manage" type="id" />
+    <item name="organization_apply" type="id" />
+    <item name="organization_name" type="id" />
+    <item name="organization_groups" type="id" />
+    <item name="add_account_group" type="id" />
+    <item name="legacy_export" type="id" />
 </resources>

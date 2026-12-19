@@ -58,7 +58,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
     private boolean managedAuthorization;
     private boolean addAccount;
     private boolean loginMethods;
-    private boolean loginClipboard;
+    private boolean loginClipboard, organization, organizationStorage;
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments); preview = arguments != null && "true".equals(arguments.getString("preview"));
         exportRotation = arguments == null ? null : arguments.getString("exportRotation");
@@ -67,6 +67,8 @@ public final class AcceptanceInstrumentation extends Instrumentation {
         managedAuthorization = arguments != null && "true".equals(arguments.getString("managedAuthorization"));
         addAccount = arguments != null && "true".equals(arguments.getString("addAccount"));
         loginMethods = arguments != null && "true".equals(arguments.getString("loginMethods"));
+        organizationStorage = arguments != null && "true".equals(arguments.getString("organizationStorage"));
+        organization = arguments != null && "true".equals(arguments.getString("organization"));
         loginClipboard = arguments != null && "true".equals(arguments.getString("loginClipboard"));
         start();
     }
@@ -74,10 +76,17 @@ public final class AcceptanceInstrumentation extends Instrumentation {
         Bundle result = new Bundle();
         try {
             check(getTargetContext().getPackageName().endsWith(".qa"), "isolated QA application");
+            if (organizationStorage) {
+                storageChecks();
+                passed += new OrganizationStorageAcceptance().run(getTargetContext());
+                result.putString("stream", "PASS: " + passed + " encrypted storage checks on API " + Build.VERSION.SDK_INT + ".\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if (getTargetContext().getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())
                 throw new IllegalStateException("Unlock the connected phone before interactive QA checks.");
             if (exportRotation == null && loginRecovery == null && !legacyAutofill && !managedAuthorization && !addAccount
-                    && !loginMethods && !loginClipboard) storageChecks();
+                    && !loginMethods && !loginClipboard && !organization) storageChecks();
             activity = (MainActivity) startActivitySync(new Intent(getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             main(() -> activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
             // startActivitySync guarantees creation, while Android grants clipboard reads only after window focus.
@@ -85,6 +94,13 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             repository = ((ManagerApplication) activity.getApplication()).history;
             waitFor(repository::loaded);
             clearRepository();
+            if (organization) {
+                passed += new OrganizationAcceptance(this, activity, repository).run();
+                clearRepository();
+                result.putString("stream", "PASS: " + passed + " organization checks on API " + Build.VERSION.SDK_INT + ".\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if(loginClipboard) {
                 loginClipboardChecks();
                 clearRepository();
@@ -134,6 +150,8 @@ public final class AcceptanceInstrumentation extends Instrumentation {
                 finish(Activity.RESULT_OK, result);
                 return;
             }
+            passed += new OrganizationAcceptance(this, activity, repository).run();
+            clearRepository();
             uiChecks();
             pasteAndClearChecks();
             smartRecognitionChecks();
@@ -158,6 +176,10 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             finish(Activity.RESULT_CANCELED, result);
         }
     }
+    private void saveCapacityFixture(EncryptedHistoryStore store, AccountData data, boolean automatic) throws Exception {
+        HistoryEntry replace = HistoryModel.replacement(store.load(), data, System.currentTimeMillis());
+        store.saveConfirmed(data, automatic, null, "", null, replace);
+    }
     private void storageChecks() throws Exception {
         Context context = getTargetContext();
         EncryptedHistoryStore store = new EncryptedHistoryStore(context, "acceptance-history.bin", "acceptance-history-v1");
@@ -172,7 +194,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             List<HistoryEntry> upgraded = new EncryptedHistoryStore(context, "acceptance-history.bin", "acceptance-history-v1").load();
             check(upgraded.size() == 2 && upgraded.get(0).otp.equals(new OtpParameters("SHA256", 8, 60)) && upgraded.get(1).password.equals(" *Legacy|Password* "), "v1 migration preserves old record and new URI parameters");
             store.clear();
-            for (int i = 0; i < 12; i++) try (AccountData data = AccountParser.parse("test" + i + "@example.com----SyntheticPassword" + i + "----" + SECRET, null)) { store.record(data, true); }
+            for (int i = 0; i < 12; i++) try (AccountData data = AccountParser.parse("test" + i + "@example.com----SyntheticPassword" + i + "----" + SECRET, null)) { saveCapacityFixture(store, data, true); }
             List<HistoryEntry> entries = store.load();
             check(entries.size() == 10 && entries.get(0).account.equals("test11@example.com") && entries.get(9).account.equals("test2@example.com"), "persist ten newest records");
             String raw = new String(Files.readAllBytes(store.file().toPath()), StandardCharsets.UTF_8);
@@ -184,7 +206,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             String id = entries.get(9).id;
             try (AccountData data = AccountParser.parse("test2@example.com----SyntheticPassword2----" + SECRET, null)) { store.record(data, true); }
             check(store.load().size() == 10 && store.load().get(0).id.equals(id), "duplicate updates same entry and moves to top");
-            try (AccountData data = AccountParser.parse("manual@example.com|***Keep|Symbols***|" + SECRET, "|")) { store.record(data, false); }
+            try (AccountData data = AccountParser.parse("manual@example.com|***Keep|Symbols***|" + SECRET, "|")) { saveCapacityFixture(store, data, false); }
             HistoryEntry manual = store.load().get(0);
             try (AccountData opened = manual.open()) {
                 check(!manual.automatic && manual.firstSeparator.equals("|") && opened.password.equals("***Keep|Symbols***"), "manual mode and exact password restored");
@@ -615,7 +637,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
             click(R.id.nav_parse);
             check(activity.findViewById(R.id.qr_photo).isEnabled() && activity.findViewById(R.id.qr_upload).isEnabled(), "both QR import actions available");
             check((activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0, "main window blocks screenshots and recordings");
-            check(BuildConfig.VERSION_NAME.equals("1.10.5-qa") && BuildConfig.VERSION_CODE == 11005, "Android synchronized version 1.10.5");
+            check(BuildConfig.VERSION_NAME.equals("1.11.0-qa") && BuildConfig.VERSION_CODE == 11100, "Android synchronized version 1.11.0");
         });
         String uploadText = "otpauth://totp/Upload:uploaded%40example.com?secret=" + SECRET + "&issuer=Upload&algorithm=SHA256&digits=8&period=60";
         File upload = qrFixture(uploadText);
@@ -1191,7 +1213,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
         }}; addMonitor(monitor);
         try {
             main(() -> { click(R.id.nav_history); activity.getWindow().getDecorView().findViewWithTag("history-export").performClick(); });
-            clickDialog("全选 / 取消"); clickDialog("继续"); submitFilePassword(true);
+            clickDialog("全选当前结果"); clickDialog("继续"); submitFilePassword(true);
             waitFor(() -> exported.get() && file.length() > 88 && text(R.id.status).getText().toString().contains("已导出"));
             check(HistoryTransfer.decrypt(Files.readAllBytes(file.toPath()), "Synthetic-file-password-123").size() == 2, "actual create-document route writes selected encrypted file");
             clearRepository();
@@ -2379,7 +2401,7 @@ public final class AcceptanceInstrumentation extends Instrumentation {
         if (failure[0] != null) throw new AssertionError("QA main-thread check failed", failure[0]);
     }
     private void waitFor(BooleanSupplier condition) throws Exception {
-        long until = SystemClock.elapsedRealtime() + 10000;
+        long until = SystemClock.elapsedRealtime() + (Build.FINGERPRINT.contains("generic") ? 60000 : 10000);
         while (!condition.getAsBoolean()) {
             if (SystemClock.elapsedRealtime() > until) throw new AssertionError("timed out waiting for state");
             SystemClock.sleep(40);

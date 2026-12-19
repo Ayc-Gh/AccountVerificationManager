@@ -104,13 +104,13 @@ public class CoreTest {
     @Test public void capacityDeduplicationAndCredentialIdentity() {
         List<HistoryEntry> entries = new ArrayList<>();
         for (int i = 0; i < 12; i++) try (AccountData data = parse("demo" + i + "@example.com----Password" + i + "----" + SECRET)) {
-            entries = HistoryModel.record(entries, data, true, i);
+            entries = HistoryModel.confirmedRecord(entries, data, true, i, 0, "", new Catalog(), null, HistoryModel.replacement(entries, data, i));
         }
         assertEquals(10, entries.size()); assertEquals("demo11@example.com", entries.get(0).account); assertEquals("demo2@example.com", entries.get(9).account);
         String originalId = entries.get(9).id;
         try (AccountData data = parse("demo2@example.com----Password2----" + SECRET)) { entries = HistoryModel.record(entries, data, true, 13); }
         assertEquals(10, entries.size()); assertEquals(originalId, entries.get(0).id);
-        try (AccountData data = parse("demo2@example.com----Changed----" + SECRET)) { entries = HistoryModel.record(entries, data, true, 14); }
+        try (AccountData data = parse("demo2@example.com----Changed----" + SECRET)) { entries = HistoryModel.confirmedRecord(entries, data, true, 14, 0, "", new Catalog(), null, HistoryModel.replacement(entries, data, 14)); }
         assertEquals("Changed", entries.get(0).password); assertEquals("Password2", entries.get(1).password);
     }
 

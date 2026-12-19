@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -10,6 +11,21 @@ namespace AccountSplit2FA
     public sealed class HistoryEntry
     {
         public const int MaxNameLength = 40;
+        internal Placement Placement { get; private set; }
+
+        internal HistoryEntry WithPlacement(Placement value)
+        {
+            HistoryEntry copy = (HistoryEntry)MemberwiseClone();
+            copy.Placement = value;
+            return copy;
+        }
+        internal bool SameForExport(HistoryEntry other)
+        {
+            return other != null && Id == other.Id && HasSameCredentials(other) && Name == other.Name &&
+                RecognizedAtUtc == other.RecognizedAtUtc && UsesUri == other.UsesUri &&
+                Pinned == other.Pinned && ExpiresAtUtc == other.ExpiresAtUtc && Placement.Same(other.Placement) &&
+                FirstSeparator == other.FirstSeparator && LastSeparator == other.LastSeparator && Automatic == other.Automatic;
+        }
         public string Name { get; private set; }
         public DateTime? ExpiresAtUtc { get; private set; }
         public bool Pinned { get; private set; }
@@ -43,6 +59,7 @@ namespace AccountSplit2FA
             InputKind = inputKind; OtpKind = otpKind; Issuer = issuer; Algorithm = algorithm;
             Digits = digits; Period = period; Counter = counter; UsesUri = usesUri;
             Name = NormalizeName(name);
+            Placement = Placement.Empty;
             ExpiresAtUtc = expiresAtUtc.HasValue ? expiresAtUtc.Value.ToUniversalTime() : (DateTime?)null; Pinned = pinned;
         }
 
@@ -57,13 +74,13 @@ namespace AccountSplit2FA
         internal HistoryEntry WithName(string name)
         {
             return new HistoryEntry(Id, Account, Password, Secret, FirstSeparator, LastSeparator, Automatic, RecognizedAtUtc,
-                InputKind, OtpKind, Issuer, Algorithm, Digits, Period, Counter, UsesUri, name, ExpiresAtUtc, Pinned);
+                InputKind, OtpKind, Issuer, Algorithm, Digits, Period, Counter, UsesUri, name, ExpiresAtUtc, Pinned).WithPlacement(Placement);
         }
 
         internal HistoryEntry WithManagement(DateTime? expires, bool pinned)
         {
             return new HistoryEntry(Id, Account, Password, Secret, FirstSeparator, LastSeparator, Automatic, RecognizedAtUtc,
-                InputKind, OtpKind, Issuer, Algorithm, Digits, Period, Counter, UsesUri, Name, expires, pinned);
+                InputKind, OtpKind, Issuer, Algorithm, Digits, Period, Counter, UsesUri, Name, expires, pinned).WithPlacement(Placement);
         }
 
         internal bool HasSameCredentials(HistoryEntry other)
@@ -113,7 +130,7 @@ namespace AccountSplit2FA
         }
     }
 
-    public sealed class HistoryStore
+    public sealed partial class HistoryStore
     {
         public const int Limit = 10;
         // AVMX and the Android history codec count UTF-8 bytes, independently of the paste limit.
@@ -125,6 +142,8 @@ namespace AccountSplit2FA
         private readonly string path, mutexName;
         private readonly Func<DateTime> clock;
         private List<HistoryEntry> entries = new List<HistoryEntry>();
+        private Catalog catalog = new Catalog();
+        internal Catalog Categories { get { return catalog.Copy(); } }
         public IList<HistoryEntry> Entries { get { return entries.AsReadOnly(); } }
         public string FilePath { get { return path; } }
 
@@ -144,13 +163,17 @@ namespace AccountSplit2FA
 
         public HistoryEntry Record(AccountData data, bool automatic, DateTime? expiresAtUtc = null)
         {
-            return RecordCore(data, automatic, expiresAtUtc, null);
+            return RecordCore(data, automatic, expiresAtUtc, null, null, null);
         }
         public HistoryEntry RecordWithRetention(AccountData data, bool automatic, RetentionPeriod period)
         {
-            return RecordCore(data, automatic, null, period);
+            return RecordCore(data, automatic, null, period, null, null);
         }
-        private HistoryEntry RecordCore(AccountData data, bool automatic, DateTime? expiresAtUtc, RetentionPeriod period)
+        internal HistoryEntry SaveConfirmed(AccountData data, bool automatic, RetentionPeriod period, Category group, HistoryEntry replace)
+        {
+            return RecordCore(data, automatic, null, period, group, replace);
+        }
+        private HistoryEntry RecordCore(AccountData data, bool automatic, DateTime? expiresAtUtc, RetentionPeriod period, Category group, HistoryEntry replace)
         {
             HistoryEntry saved = null;
             Locked(delegate {
@@ -158,22 +181,33 @@ namespace AccountSplit2FA
                 Guid id = Guid.NewGuid();
                 string name = "";
                 bool pinned = false, duplicate = false;
+                Placement placement = Placement.Empty;
                 for (int i = next.Count - 1; i >= 0; i--)
                 {
                     HistoryEntry item = next[i];
                     if (item.Account == data.Account && item.Password == data.Password && item.Secret == data.Secret &&
                         item.InputKind == data.InputKind && item.OtpKind == data.OtpKind && item.Algorithm == data.Algorithm &&
                         item.Digits == data.Digits && item.Period == data.Period && item.Counter == data.Counter && item.Issuer == data.Issuer)
-                    { id = item.Id; name = item.Name; expiresAtUtc = item.ExpiresAtUtc; pinned = item.Pinned; duplicate = true; next.RemoveAt(i); }
+                    { id = item.Id; name = item.Name; placement = item.Placement; expiresAtUtc = item.ExpiresAtUtc; pinned = item.Pinned; duplicate = true; next.RemoveAt(i); }
                 }
                 if (!duplicate && next.Count >= Limit && next.TrueForAll(delegate(HistoryEntry e) { return e.Pinned; }))
                     throw new InvalidOperationException("十条历史均已置顶，请先取消置顶或删除一条记录。");
+                if (!duplicate && group != null) {
+                    Category currentGroup = catalog.Require(group.Id, true);
+                    if (!group.Same(currentGroup)) throw new InvalidOperationException("所选分组已变更，请刷新后重试。");
+                    placement = new Placement(currentGroup, new Category[0]);
+                }
+                if (!duplicate && next.Count >= Limit) {
+                    HistoryEntry victim = next[next.Count - 1];
+                    if (!victim.SameForExport(replace))
+                        throw new ReplacementRequired(victim);
+                }
                 DateTime recognizedAt = clock();
                 if (!duplicate && period != null) expiresAtUtc = period.ExpiresAt(recognizedAt);
                 ValidateExpiry(expiresAtUtc);
                 saved = new HistoryEntry(id, data.Account, data.Password, data.Secret,
                     data.FirstSeparator, data.LastSeparator, automatic && data.HasOtp, recognizedAt,
-                    data.InputKind, data.OtpKind, data.Issuer, data.Algorithm, data.Digits, data.Period, data.Counter, data.UsesUri, name, expiresAtUtc, pinned);
+                    data.InputKind, data.OtpKind, data.Issuer, data.Algorithm, data.Digits, data.Period, data.Counter, data.UsesUri, name, expiresAtUtc, pinned).WithPlacement(placement);
                 next.Insert(0, saved); next = Ordered(next);
                 if (next.Count > Limit) next.RemoveRange(Limit, next.Count - Limit);
                 Write(next); entries = next;
@@ -194,9 +228,13 @@ namespace AccountSplit2FA
 
         private List<HistoryEntry> ReadActive()
         {
-            List<HistoryEntry> next = Read(); DateTime now = clock();
+            Catalog loaded;
+            List<HistoryEntry> next = Read(out loaded); DateTime now = clock();
+            catalog = loaded;
             if (next.RemoveAll(delegate(HistoryEntry e) { return e.IsExpired(now); }) > 0) Write(next);
-            return Ordered(next);
+            next = Ordered(next);
+            entries = new List<HistoryEntry>(next);
+            return next;
         }
 
         public void Delete(Guid id)
@@ -209,15 +247,18 @@ namespace AccountSplit2FA
             int added = 0;
             Locked(delegate {
                 List<HistoryEntry> next = ReadActive();
+                Catalog merged = catalog.Copy();
                 foreach (HistoryEntry e in imported) {
                     if (e.IsExpired(clock())) continue;
                     bool duplicate = next.Exists(e.HasSameCredentials);
                     if (duplicate) continue;
                     if (next.Count >= Limit) throw new InvalidOperationException("导入后超过 10 条，请减少选择或先删除历史；本次未导入任何记录。");
                     using (AccountData validated = e.Open()) { }
-                    next.Add(new HistoryEntry(Guid.NewGuid(), e.Account, e.Password, e.Secret, e.FirstSeparator, e.LastSeparator, e.Automatic, e.RecognizedAtUtc, e.InputKind, e.OtpKind, e.Issuer, e.Algorithm, e.Digits, e.Period, e.Counter, e.UsesUri, e.Name, e.ExpiresAtUtc, e.Pinned)); added++;
+                    next.Add(new HistoryEntry(Guid.NewGuid(), e.Account, e.Password, e.Secret, e.FirstSeparator, e.LastSeparator, e.Automatic, e.RecognizedAtUtc, e.InputKind, e.OtpKind, e.Issuer, e.Algorithm, e.Digits, e.Period, e.Counter, e.UsesUri, e.Name, e.ExpiresAtUtc, e.Pinned).WithPlacement(merged.Import(e.Placement))); added++;
                 }
-                next = Ordered(next); Write(next); entries = next;
+                if (added != 0) {
+                    next = Ordered(next); Write(next, merged); entries = next;
+                }
             }); return added;
         }
 
@@ -265,7 +306,7 @@ namespace AccountSplit2FA
         public void Clear()
         {
             // Deliberately does not read first: explicit clearing can recover an unreadable history file.
-            Locked(delegate { List<HistoryEntry> empty = new List<HistoryEntry>(); Write(empty); entries = empty; });
+            Locked(delegate { List<HistoryEntry> empty = new List<HistoryEntry>(); Write(empty, new Catalog()); entries = empty; });
         }
 
         public HistoryEntry Find(Guid id)
@@ -312,7 +353,7 @@ namespace AccountSplit2FA
                     throw new InvalidOperationException("记录或计数器已在其他窗口更新，请重新打开历史记录。");
                 if (item.Counter == UInt64.MaxValue) throw new InvalidOperationException("HOTP 计数器已达上限。");
                 advanced = new HistoryEntry(item.Id, item.Account, item.Password, item.Secret, item.FirstSeparator, item.LastSeparator,
-                    item.Automatic, item.RecognizedAtUtc, item.InputKind, item.OtpKind, item.Issuer, item.Algorithm, item.Digits, item.Period, item.Counter + 1, item.UsesUri, item.Name, item.ExpiresAtUtc, item.Pinned);
+                    item.Automatic, item.RecognizedAtUtc, item.InputKind, item.OtpKind, item.Issuer, item.Algorithm, item.Digits, item.Period, item.Counter + 1, item.UsesUri, item.Name, item.ExpiresAtUtc, item.Pinned).WithPlacement(item.Placement);
                 next[index] = advanced; Write(next); entries = next;
             });
             return advanced;
@@ -336,7 +377,7 @@ namespace AccountSplit2FA
                             throw new InvalidOperationException("更换结果与另一条历史记录相同，请直接使用那条记录。");
                     updated = new HistoryEntry(current.Id, changed.Account, changed.Password, changed.Secret, changed.FirstSeparator, changed.LastSeparator,
                         current.Automatic, current.RecognizedAtUtc, changed.InputKind, changed.OtpKind, changed.Issuer, changed.Algorithm, changed.Digits,
-                        changed.Period, changed.Counter, changed.UsesUri, current.Name, current.ExpiresAtUtc, current.Pinned);
+                        changed.Period, changed.Counter, changed.UsesUri, current.Name, current.ExpiresAtUtc, current.Pinned).WithPlacement(current.Placement);
                 }
                 next[index] = updated; Write(next); entries = next;
             });
@@ -358,8 +399,9 @@ namespace AccountSplit2FA
             }
         }
 
-        private List<HistoryEntry> Read()
+        private List<HistoryEntry> Read(out Catalog loaded)
         {
+            loaded = new Catalog();
             if (!File.Exists(path)) return new List<HistoryEntry>();
             if (new FileInfo(path).Length > MaxFileBytes) throw new InvalidDataException("历史记录文件大小异常。");
             byte[] encrypted = File.ReadAllBytes(path);
@@ -369,11 +411,11 @@ namespace AccountSplit2FA
                 plain = ProtectedData.Unprotect(encrypted, Entropy, DataProtectionScope.CurrentUser);
                 if (plain.Length > MaxPlainBytes) throw new InvalidDataException("历史记录内容过大。");
                 using (MemoryStream stream = new MemoryStream(plain, false))
-                using (BinaryReader reader = new BinaryReader(stream, Encoding.UTF8))
+                using (BinaryReader reader = new BinaryReader(stream, new UTF8Encoding(false, true)))
                 {
                     if (reader.ReadInt32() != Magic) throw new InvalidDataException("历史记录格式无效。");
                     int version = reader.ReadInt32();
-                    if (version < 1 || version > 4) throw new InvalidDataException("历史记录版本不兼容。");
+                    if (version < 1 || version > 5) throw new InvalidDataException("历史记录版本不兼容。");
                     int count = reader.ReadInt32();
                     if (count < 0 || count > Limit) throw new InvalidDataException("历史记录数量异常。");
                     List<HistoryEntry> result = new List<HistoryEntry>();
@@ -407,10 +449,12 @@ namespace AccountSplit2FA
                         using (AccountData validated = entry.Open()) { }
                         result.Add(entry);
                     }
+                    if (version >= 5) loaded = CatalogCodec.Read(reader, result, false);
                     if (stream.Position != stream.Length) throw new InvalidDataException("历史记录包含无效内容。");
                     return result;
                 }
             }
+            catch (DecoderFallbackException) { throw new InvalidDataException("历史记录中的文字编码无效。"); }
             finally
             {
                 Array.Clear(encrypted, 0, encrypted.Length);
@@ -431,8 +475,9 @@ namespace AccountSplit2FA
             writer.Write(value);
         }
 
-        private void Write(List<HistoryEntry> next)
+        private void Write(List<HistoryEntry> next, Catalog updated = null)
         {
+            if (updated == null) updated = catalog;
             byte[] plain = null, encrypted = null;
             string temporary = path + ".tmp." + Guid.NewGuid().ToString("N");
             try
@@ -443,7 +488,7 @@ namespace AccountSplit2FA
                     {
                         using (BinaryWriter writer = new BinaryWriter(stream, Encoding.UTF8, true))
                         {
-                            writer.Write(Magic); writer.Write(4); writer.Write(next.Count);
+                            writer.Write(Magic); writer.Write(5); writer.Write(next.Count);
                             foreach (HistoryEntry item in next)
                             {
                                 writer.Write(item.Id.ToString("N")); WriteText(writer, item.Account); WriteText(writer, item.Password); WriteText(writer, item.Secret);
@@ -454,6 +499,8 @@ namespace AccountSplit2FA
                                 writer.Write(item.ExpiresAtUtc.HasValue ? item.ExpiresAtUtc.Value.Ticks : 0L); writer.Write(item.Pinned);
                                 if (stream.Length > MaxPlainBytes) throw new FormatException("历史记录内容过大，请减少导入内容。");
                             }
+                            CatalogCodec.Write(writer, updated, next);
+                            if (stream.Length > MaxPlainBytes) throw new FormatException("历史记录内容过大，请减少导入内容。");
                         }
                         plain = stream.ToArray();
                     }
@@ -466,6 +513,7 @@ namespace AccountSplit2FA
                 { file.Write(encrypted, 0, encrypted.Length); file.Flush(true); }
                 if (File.Exists(path)) File.Replace(temporary, path, null);
                 else File.Move(temporary, path);
+                catalog = updated;
             }
             finally
             {

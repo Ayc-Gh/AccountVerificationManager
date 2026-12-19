@@ -1,18 +1,27 @@
 # 账号验证管家 Android
 
-账号验证管家的 Android 原生应用。当前版本为 **1.10.5**，可在“账号信息与登录”刷新当前账号详情，按服务端套餐到期时间同步保存期限，并复制所选记录的账号、密码或当前验证码。应用还支持手动添加账号、OpenAI 官方网页授权、工作空间及 Codex 用量查询、CPA 与 sub2api JSON 导出。Android 工程可独立构建。[1.10.5 发布说明](../docs/v1.10.5发布说明.md)
+Android **1.11.0** 支持账号分组、标签、多词搜索和组合筛选。离线解析账号、密码和 2FA，按需使用官方网页登录与账号信息刷新。[本次更新、迁移与回退](../docs/v1.11.0发布说明.md)
 
-**Android 1.10.2、1.10.3 和 1.10.4 可覆盖升级。1.10.1 或更早版本须先备份。** 1.10.5 沿用同一发布证书。使用更早版本时，请先导出密码加密的 `.avmx`，确认备份可读后卸载旧版，再安装 1.10.5 并导入。卸载会删除本机历史。包含手动添加账号的备份需要 1.10.3 或更高版本。[完整迁移步骤与证书指纹](../docs/v1.10.5发布说明.md#android-安装与升级)
+**Android 更换了发布证书，旧版不能直接覆盖升级。** 先在旧版导出密码加密的 `.avmx` 到应用外，重新选取文件并输入密码，确认能看到完整的记录列表后取消导入。核对无误再卸载旧版、安装 1.11.0 并导入。卸载会清除本机历史和登录，导入后需重新授权。[安装步骤与新证书指纹](../docs/v1.11.0发布说明.md#android-安装与升级)
 
-[Android v1.10.5 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.10.5/AccountVerificationManager-android-v1.10.5.apk) · [Windows v1.10.5](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.10.5/AccountVerificationManager-v1.10.5-win-portable.zip) · [统一项目接手说明](../docs/项目接手.md)
+[Android v1.11.0 APK](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/android-v1.11.0/AccountVerificationManager-android-v1.11.0.apk) · [Windows v1.11.0](https://github.com/Ayc-Gh/AccountVerificationManager/releases/download/v1.11.0/AccountVerificationManager-v1.11.0-win-portable.zip) · [统一项目接手说明](../docs/项目接手.md)
 
 支持 Android 8.0 及以上，解析与验证码离线运行，官方网页登录按需联网。一次性自动填充需要 Android 12 及以上。Android 8 至 11 默认使用官方网页手动登录。二维码解码使用内置 ZXing，拍照文件使用 AndroidX FileProvider。界面支持系统深色模式。
+
+## 账号分组、标签与筛选
+
+1. 打开“账号管理”，从“管理分类”新建分组和标签。点账号卡片的“分类”可选一个分组和最多五个标签，取消会丢弃本次编辑草稿。旧账号默认在“未分组”。
+2. 在搜索框输入多个词，例如 `工作 开发`。每个词都须匹配名称、账号标识、服务名、分组或标签之一。搜索不读取密码、密钥、验证码或登录令牌，退出账号管理时清空。
+3. 点卡片上的标签快速筛选。在“筛选”里选择任一或全部标签，还可叠加保存期限、本机 2FA 状态和置顶条件。七天按 168 小时计算，包含边界。清除条件会保留当前分组。
+4. “多选导出”只列出当前结果，默认未勾选。备份所有账号前先切到“全部”并清除条件。带分类时使用 AVMX0002，新旧版本互通时可勾选“兼容旧版”省略分类。Android 不支持 HOTP。
+
+分组栏可以横向滑动。筛选和编辑使用受保护的底部面板，返回时先关闭键盘或面板。设备上限为八个自定义分组、二十个标签，所有分组共用十个账号名额。
 
 ## 账号信息与用量
 
 在账号记录的管理菜单打开“账号信息与登录”。顶部显示所选账号，无需网页登录即可复制本机保存的账号、密码和验证码。点击时重新核对该记录并计算验证码，缺失字段或失效记录不会写入剪贴板。复制内容使用系统敏感标记。
 
-打开“账号管理”，点击“添加账号”保存账号，密码可留空。需要二次验证时，在官方登录页面填写从邮箱、短信或外部身份验证器获得的验证码。手动添加的账号可在 Windows 和 Android 1.10.3 或更高版本之间加密互导。
+打开“账号管理”，点击“添加账号”保存账号，密码可留空。需要二次验证时，在官方登录页面填写从邮箱、短信或外部身份验证器获得的验证码。手动添加的账号可加密互导。旧版兼容文件中的手动账号需要接收端至少为 1.10.3，带分类的备份需要 1.11.0 或更高版本。
 
 在“账号信息与登录”选择“官方网页登录”，再在 OpenAI 网页选择它提供的邮箱、Google 或手机号方式。使用 Google 登录时可只填写登录邮箱。ChatGPT 账号也可只保存带国际区号的手机号，或使用该账号已绑定的邮箱记录。手机号记录只有在授权返回匹配的已验证号码时才保留会话。[两端使用说明](../README.md#账号信息与用量)
 
@@ -30,7 +39,7 @@
 
 点击“拍照识别二维码”调用系统相机，确认照片后识别；点击“上传二维码图片”从系统文件选择器选择图片。图像在本机解码，支持纯密钥与标准 TOTP URI，保留算法、位数和周期。同图多个有效二维码可选择一条。取消不会改动当前结果，失败会使旧复制按钮失效。已恢复防截图、录屏及最近任务预览保护，复制内容使用敏感标记隐藏系统预览。
 
-两端版本统一为 1.10.5，Android `versionCode` 为 `11005`。1.9.x 的期限管理与加密备份已包含。[历史管理与加密导入导出](../docs/v1.9.0历史管理与加密导入导出.md)
+两端版本统一为 1.11.0，Android `versionCode` 为 `11100`。1.9.x 的期限管理与加密备份已包含。[历史管理与加密导入导出](../docs/v1.9.0历史管理与加密导入导出.md)
 
 ## 历史命名
 
@@ -45,7 +54,7 @@
 - 使用第一处和最后一处分隔符；保留密码中的内部符号、大小写、首尾空格。
 - 账号记录沿用 SHA1 / 6 位 / 30 秒 TOTP；URI 验证码和倒计时遵从其实际参数。
 - 逐项复制与复制全部；复制时计算当前验证码，敏感剪贴板标记隐藏系统预览。
-- 最近 10 条成功记录，完全相同凭据去重置顶；历史点击恢复，四个快捷复制按钮。
+- 所有分组共用 10 条记录，重复识别保留原分类和置顶状态，存满后先确认将被替换的账号。
 - Android Keystore AES-256-GCM 加密持久化、原子写入、禁用备份；损坏文件不会被解析操作覆盖。
 - 输入或解析模式变更立即清除旧结果，防止复制到旧账号的验证码。
 - 只展示实际存在的账号、密码和发行方；URI 可一键复制为包含全部验证码参数的规范化 URI。
@@ -73,13 +82,15 @@ Windows PowerShell 7、JDK 21、Android SDK platform 37 和 build-tools 37.0.0�
 .\build.ps1 -Offline
 ```
 
-构建正式版前，请从私有备份恢复 `android/signing/release.jks` 和 `release.properties`。正式构建会核对自 1.10.2 起共用的发布证书，并在导出到 `release/` 前验证 APK 签名。签名材料应单独备份，源码包排除了整个签名目录。脚本同时执行单元测试和发布版 Lint，输出文件按版本号命名，例如 `release/账号验证管家-v1.10.5.apk`。[签名证书指纹](../docs/v1.10.5发布说明.md#android-安装与升级)
+构建正式版前，请从私有备份恢复 `android/signing/release.jks` 和 `release.properties`。正式构建会核对1.11.0 使用的新发布证书，并在导出到 `release/` 前验证 APK 签名。签名材料应单独备份，源码包排除了整个签名目录。脚本同时执行单元测试和发布版 Lint，输出文件按版本号命名，例如 `release/账号验证管家-v1.11.0.apk`。[签名证书指纹](../docs/v1.11.0发布说明.md#android-安装与升级)
 
 仅开发或测试时，可在配置好 JDK、SDK 后从 `android/` 运行 `.\build.ps1 -Qa`，或从仓库根目录运行 `.\verify.ps1 -Platform Android -Qa`。这会执行单元测试和 QA 版 Lint，生成独立 QA 包与设备测试 APK，使用调试签名。依赖已缓存时可加 `-Offline`。
 
 维护发布流程时可运行 `.\test-release-signing.ps1`。该检查在临时目录验证缺失、错误及匹配证书的情形，并检查正式产物的复制时机。依赖已缓存时可加 `-Offline`。
 
 ## 真实设备测试
+
+独立 QA 包会清空自己的测试历史。只测分组功能时，安装下方的两个 QA 包，再运行 `adb shell am instrument -w -e organization true cn.local.accountmanager.qa.test/cn.local.accountmanager.AcceptanceInstrumentation`。这条路径使用虚构数据，不访问剪贴板。如需单独验证 Android Keystore、旧历史读取、分类写入和加密导入，可将 `-e organization true` 改为 `-e organizationStorage true`，无需启动界面。完整回归包含复制、文件和登录模拟，适合在隔离测试设备上运行。
 
 ```powershell
 .\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
@@ -104,7 +115,7 @@ pwsh -File ./test-json-process-recovery.ps1 -Serial emulator-5554 -AvdName My_QA
 
 ## 结构
 
-`core/SmartParser` 区分三种输入，`AuthenticatorUri` 解析和生成 URI，`AccountParser` 保留原账号分隔规则，`OtpParameters` 和 `Totp` 处理实际验证码参数。`HistoryCodec` 写入 v4 数据并兼容读取 v1/v2/v3；加密文件封装、Keystore 别名和密钥保持兼容。`storage/` 串行异步读写，`MainActivity` 提供原生视图与生命周期处理。修改屏幕方向时仅在内存保留当前结果，进程退出后从历史手动恢复；不将凭据写入 Activity Bundle。
+`core/SmartParser` 区分三种输入，`AuthenticatorUri` 解析和生成 URI，`AccountParser` 保留原账号分隔规则，`OtpParameters` 和 `Totp` 处理实际验证码参数。`HistoryCodec` 写入含分类的 v5 数据并兼容读取 v1 至 v4；加密文件封装、Keystore 别名和密钥保持兼容。`storage/` 串行异步读写，`MainActivity` 提供原生视图与生命周期处理。修改屏幕方向时仅在内存保留当前结果，进程退出后从历史手动恢复；不将凭据写入 Activity Bundle。
 
 ## 边界
 

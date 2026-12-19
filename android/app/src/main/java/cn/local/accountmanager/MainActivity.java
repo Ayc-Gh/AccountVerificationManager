@@ -25,7 +25,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     private static final int QR_REPLACE = 203;
     private static final int HISTORY_IMPORT = 204, HISTORY_EXPORT = 205;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private byte[] pendingExport;
+    private PendingExport pendingExport;
     private RetainedTask<TransferOutcome> transferTask;
     private RetainedTask<String> recordSave;
     private RetentionPeriod submittedRetention;
@@ -34,6 +34,8 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     private int background, surface, ink, muted, line, subtle, accent, tint, danger;
     private final Handler timer = new Handler(Looper.getMainLooper());
     private HistoryRepository history;
+    private OrganizationUi organization;
+    private Object historyBack;
     private LinearLayout root, historyList, manualBox, otpCard;
     private ScrollView parsePage, historyPage;
     private TextView status, code, countdown, account, password, secret, issuer, otpBadge, otpIdentity, countLabel, historyNotice, copyUri;
@@ -45,7 +47,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     private Track track;
     private final List<TextView> resultButtons = new ArrayList<>();
     private AccountData data;
-    private AlertDialog namingDialog;
+    private AlertDialog namingDialog, replaceConfirmation;
     private AddAccountEditor accountEditor;
     private OtpReplacementEditor replacementEditor;
     private TextView replaceOtpButton, expiryButton;
@@ -54,16 +56,21 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     private long lastStep = -1;
     private String selectedId = "";
     private final Runnable tick = new Runnable() {
-        @Override public void run() { ensureCurrentRecord(); updateCode(); timer.postDelayed(this, 200); }
+        @Override public void run() {
+            ensureCurrentRecord(); updateCode();
+            if (historyVisible && organization.timeChanged()) changed();
+            timer.postDelayed(this, 200);
+        }
     };
     private static final class Session {
         String input, separator, selected;
         RetentionPeriod newRetention, submittedRetention;
-        byte[] pendingExport;
+        PendingExport pendingExport;
         RetainedTask<TransferOutcome> transferTask;
         RetainedTask<String> recordSave;
         boolean auto, history;
         HistoryEntry result;
+        AccountFilter filter;
         OtpReplacementEditor.Draft replacement;
         AddAccountEditor.Draft addAccount;
     }
@@ -77,7 +84,8 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
             if (listener != null) listener.run();
         }
     }
-    private record TransferOutcome(byte[] encrypted, List<HistoryEntry> decoded, String message, boolean error) {}
+    private record PendingExport(byte[] bytes, List<HistoryEntry> entries, AccountFilter filter) {}
+    private record TransferOutcome(PendingExport encrypted, List<HistoryEntry> decoded, String message, boolean error) {}
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -102,6 +110,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
             automatic = previous.auto; input.setText(previous.input); separator.setText(previous.separator);
             pendingExport = previous.pendingExport; newRetention = previous.newRetention; refreshExpiryButton(); selectedId = previous.selected; suppress = false; renderMode();
             if (previous.result != null) { data = previous.result.open(); showResult(); }
+            if (previous.history && previous.filter != null) organization.restore(previous.filter);
             switchPage(previous.history);
             recordSave = previous.recordSave; submittedRetention = previous.submittedRetention;
             if (recordSave != null) { recordSave.listener = this::completeRecordSave; completeRecordSave(); }
@@ -267,26 +276,38 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     }
 
     private void buildHistory(LinearLayout content) {
-        LinearLayout overview = card(); content.addView(overview, spaced(0));
-        LinearLayout heading = horizontal(); heading.addView(heading(getString(R.string.history_nav), 21), weight());
-        clearHistory = button("清空历史", surface, danger, 12, this::confirmClearHistory); clearHistory.setId(R.id.clear_history);
-        heading.addView(clearHistory, size(88, 48)); overview.addView(heading);
-        countLabel = text(getString(R.string.history_count,0), 12, muted, false); countLabel.setPadding(0, dp(3), 0, dp(12)); overview.addView(countLabel);
-        addAccount = button(getString(R.string.account_add_title), accent, colors.onAccent, 14,
-                () -> openAddAccount(new AddAccountEditor.Draft()));
+        LinearLayout heading = horizontal();
+        heading.addView(heading(getString(R.string.history_nav), 20), weight());
+        countLabel = text("", 12, muted, false);
+        heading.addView(countLabel);
+        content.addView(heading, spaced(2));
+        organization = new OrganizationUi(this, history, colors, content, historyPage);
+        LinearLayout commands = horizontal();
+        addAccount = button(getString(R.string.account_add_title), accent, colors.onAccent, 13, () -> {
+            AddAccountEditor.Draft draft = new AddAccountEditor.Draft();
+            draft.group = history.catalog().find(organization.filter.groupId);
+            openAddAccount(draft);
+        });
         addAccount.setId(R.id.add_account);
-        overview.addView(addAccount,new LinearLayout.LayoutParams(-1,dp(48)));
-        LinearLayout transfer = horizontal();
         TextView importButton = button("加密导入", tint, colors.onTint, 13, this::pickHistoryImport);
         importButton.setTag("history-import");
-        TextView exportButton = button("多选导出", subtle, ink, 13, this::exportHistory); exportButton.setTag("history-export");
-        LinearLayout.LayoutParams transferStart = new LinearLayout.LayoutParams(0, dp(48), 1); transferStart.setMarginEnd(dp(8));
-        transfer.addView(importButton, transferStart); transfer.addView(exportButton, new LinearLayout.LayoutParams(0, dp(48), 1)); overview.addView(transfer,spaced(8));
+        TextView exportButton = button("多选导出", subtle, ink, 13, this::exportHistory);
+        exportButton.setTag("history-export");
+        for (TextView command : new TextView[]{addAccount, importButton, exportButton}) {
+            LinearLayout.LayoutParams lp = weight();
+            if (command != addAccount) lp.setMarginStart(dp(6));
+            command.setMinHeight(dp(48)); commands.addView(command, lp);
+        }
+        content.addView(commands, spaced(6));
         historyNotice = text("", 12, danger, false); historyNotice.setPadding(dp(12), dp(12), dp(12), dp(12));
         historyNotice.setBackground(shape(tint, 14, line)); content.addView(historyNotice, spaced(12));
         historyList = vertical(); historyList.setId(R.id.history_list); content.addView(historyList);
-        TextView note = text("最多保留 10 条，置顶优先保留，到期自动删除。\n加密备份保存实际存在的账号、密码、2FA 数据和记录设置。", 11, muted, false);
-        note.setPadding(0, dp(20), 0, dp(10)); note.setGravity(Gravity.CENTER); content.addView(note);
+        TextView note = text("所有分组共用 10 个名额。置顶优先保留，到期自动删除。", 11, muted, false);
+        note.setPadding(0, dp(18), 0, dp(8)); note.setGravity(Gravity.CENTER); content.addView(note);
+        clearHistory = button("清空全部账号", surface, danger, 13, this::confirmClearHistory);
+        clearHistory.setId(R.id.clear_history);
+        clearHistory.setMinHeight(dp(48));
+        content.addView(clearHistory, spaced(6));
     }
 
     @Override public void changed() {
@@ -302,7 +323,11 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         addAccount.setEnabled(history.loaded()&&!history.failed());
         addAccount.setAlpha(addAccount.isEnabled()?1f:.45f);
         historyList.removeAllViews();
-        if (entries.isEmpty()) {
+        boolean hasRecords = !entries.isEmpty();
+        entries = organization.render(entries);
+        if (entries.isEmpty() && hasRecords) {
+            organization.emptyResults(historyList);
+        } else if (entries.isEmpty()) {
             LinearLayout empty = card(); empty.setPadding(dp(24), dp(32), dp(24), dp(32));
             Glyph glyph = new Glyph("history", accent); LinearLayout.LayoutParams gp = size(48, 48); gp.gravity = Gravity.CENTER; empty.addView(glyph, gp);
             TextView title = text(history.loaded() ? "还没有保存的记录" : "正在读取记录…", 17, ink, true); title.setGravity(Gravity.CENTER); empty.addView(title, spaced(16));
@@ -319,7 +344,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
             titleRow.addView(title, weight());
             TextView rename = button(e.name.isEmpty() ? "命名" : "改名", subtle, ink, 12, () -> nameHistory(e));
             rename.setTag("history-name:" + e.id); rename.setContentDescription("命名历史记录 " + e.displayName());
-            titleRow.addView(rename, size(56, 44)); card.addView(titleRow);
+            titleRow.addView(rename, size(56, 48)); card.addView(titleRow);
             if (!e.name.isEmpty()) {
                 TextView identity = text(e.defaultDisplayName(), 12, muted, false); identity.setMaxLines(2); identity.setEllipsize(TextUtils.TruncateAt.END);
                 identity.setPadding(0, 0, 0, dp(6)); identity.setOnClickListener(v -> restore(e)); card.addView(identity);
@@ -328,19 +353,20 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
             meta.setPadding(0, dp(2), 0, dp(12)); card.addView(meta);
             card.setOnClickListener(v -> restore(e)); title.setOnClickListener(v -> restore(e)); meta.setOnClickListener(v -> restore(e));
             title.setContentDescription("恢复历史记录 " + e.displayName()); title.setFocusable(true);
+            organization.labels(card, e);
             LinearLayout buttons = horizontal();
             int[] kinds = !e.hasOtp() ? (e.password.isEmpty() ? new int[]{0,3} : new int[]{0,1,3})
                     : e.kind == AccountData.Kind.RECORD ? new int[]{0, 1, 2, 3}
                     : e.account.isEmpty() ? new int[]{4, 2, 3} : new int[]{0, 4, 2, 3};
-            String[] labels = {"账号", "密码", "验证码", "整组", "密钥"};
+            String[] labels = {"账号", "密码", "验证码", "复制本条", "密钥"};
             for (int i = 0; i < kinds.length; i++) {
                 final int kind = kinds[i];
                 TextView b = button(labels[kind], kind == 2 ? tint : subtle, kind == 2 ? colors.onTint : ink, 12, null);
                 b.setTag("history-copy-" + kind + ":" + e.account);
-                b.setContentDescription("历史记录 " + e.displayName() + " 复制" + labels[kind]);
+                b.setContentDescription("历史记录 " + e.displayName() + " " + (kind == 3 ? "" : "复制") + labels[kind]);
                 b.setOnClickListener(v -> {
                     HistoryEntry current = history.find(e.id);
-                    if (current == null) { changed(); setStatus("记录已到期或被移除。", true); return; }
+                    if (!organization.visible(current)) { changed(); setStatus("记录已失效或不在当前结果内。", true); return; }
                     copy(kind == 0 ? current.account : kind == 1 ? current.password : kind == 2 ? current.currentCode(Totp.now()) : kind == 4 ? current.secret : current.copyGroup(Totp.now()), labels[kind], b);
                 });
                 LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, dp(48), 1); if (i < kinds.length - 1) bp.setMarginEnd(dp(6)); buttons.addView(b, bp);
@@ -357,7 +383,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         accountEditor=new AddAccountEditor(this,draft,history,id->{
             if(isDestroyed()) return;
             changed();
-            setStatus(getString(R.string.account_add_saved),false);
+            organization.savedAccount(id);
         });
     }
 
@@ -374,18 +400,29 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     }
     private void exportHistory() {
         if (transferringHistory()) return;
-        if (history.entries().isEmpty()) { setStatus("没有可导出的历史记录。", true); return; }
-        TransferDialogs.select(this, "选择导出的记录", history.entries(), chosen -> TransferDialogs.password(this, true, password -> {
-            List<HistoryEntry> current = new ArrayList<>();
-            for (HistoryEntry e : chosen) { HistoryEntry found = history.find(e.id); if (found == null) { setStatus("所选记录已到期或被删除，请重新选择。", true); return; } current.add(found); }
-            RetainedTask<TransferOutcome> task = startTransferTask("正在加密导出…");
-            new Thread(() -> {
-                TransferOutcome outcome;
-                try { outcome = new TransferOutcome(HistoryTransfer.encrypt(current, password), null, null, false); }
-                catch (Exception e) { outcome = new TransferOutcome(null, null, "加密导出失败，请确认所选记录尚未到期。", true); }
-                postTransferResult(task, outcome);
-            }, "history-encrypt").start();
+        AccountFilter scope = organization.filter.copy();
+        List<HistoryEntry> visible = scope.select(history.entries(), System.currentTimeMillis());
+        if (visible.isEmpty()) { setStatus("当前没有可导出的记录。", true); return; }
+        TransferDialogs.export(this, visible, (chosen, legacy) -> TransferDialogs.password(this, true, password -> {
+            RetainedTask<TransferOutcome> task = startTransferTask("正在核对并加密导出…");
+            history.verifyExport(chosen, scope, current -> {
+                if (current == null) { task.complete(staleSelection()); return; }
+                new Thread(() -> {
+                    TransferOutcome outcome;
+                    try {
+                        boolean include = !legacy && current.stream().anyMatch(e -> !e.placement.empty());
+                        byte[] bytes = HistoryTransfer.encrypt(current, password, include);
+                        outcome = new TransferOutcome(new PendingExport(bytes, current, scope), null, null, false);
+                    } catch (Exception e) {
+                        outcome = new TransferOutcome(null, null, "加密导出失败，请确认所选记录尚未到期。", true);
+                    }
+                    postTransferResult(task, outcome);
+                }, "history-encrypt").start();
+            });
         }));
+    }
+    private static TransferOutcome staleSelection() {
+        return new TransferOutcome(null, null, "导出范围或记录已变更，未写入文件。请重新选择。", true);
     }
     private void importHistory(android.net.Uri uri, String password) {
         if (transferringHistory()) return;
@@ -433,7 +470,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
             List<HistoryEntry> active = HistoryModel.active(outcome.decoded(), System.currentTimeMillis());
             if (active.isEmpty()) { setStatus("备份中没有未到期的记录。", true); return; }
             TransferDialogs.select(this, "选择导入的记录", active, chosen -> {
-                try { HistoryModel.importEntries(history.entries(), chosen, System.currentTimeMillis()); }
+                try { HistoryModel.importEntries(history.entries(), chosen, System.currentTimeMillis(), history.catalog()); }
                 catch (IllegalArgumentException e) { setStatus(e.getMessage(), true); return; }
                 int before = history.entries().size();
                 RetainedTask<TransferOutcome> task = startTransferTask("正在导入记录…");
@@ -603,10 +640,15 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
                     setStatus("解析成功；十条历史均已置顶，请先取消置顶或删除一条再保存。", true); return;
                 }
             }
-            recordSave = new RetainedTask<>();
-            recordSave.listener = this::completeRecordSave;
-            submittedRetention = newRetention;
-            history.recordWithRetention(data, automatic, submittedRetention, recordSave::complete);
+            AccountData proposal = data;
+            HistoryEntry victim = HistoryModel.replacement(history.entries(), proposal, System.currentTimeMillis());
+            replaceConfirmation = OrganizationUi.confirmReplacement(this, victim, selected -> {
+                if (isDestroyed() || data != proposal) return;
+                recordSave = new RetainedTask<>();
+                recordSave.listener = this::completeRecordSave;
+                submittedRetention = newRetention;
+                history.saveConfirmed(proposal, automatic, submittedRetention, "", null, selected, recordSave::complete);
+            });
         } catch (IllegalArgumentException e) { setStatus(e.getMessage(), true); }
     }
     private void completeRecordSave() {
@@ -657,22 +699,28 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
             } return;
         }
         if (request == HISTORY_EXPORT) {
-            byte[] encrypted = pendingExport; pendingExport = null;
+            PendingExport encrypted = pendingExport; pendingExport = null;
             if (result != RESULT_OK) { if (encrypted != null) setStatus("已取消导出。", false); return; }
             if (encrypted == null) { setStatus("导出已中断，未写入文件。请重新加密导出。", true); return; }
             if (intent == null || intent.getData() == null) { setStatus("未取得导出文件位置，请重试。", true); return; }
             android.net.Uri uri = intent.getData();
             ContentResolver resolver = getApplicationContext().getContentResolver();
             RetainedTask<TransferOutcome> task = startTransferTask("正在写入加密文件…");
-            new Thread(() -> {
-                String message = "加密文件已导出。";
-                boolean error = false;
-                try (OutputStream out = resolver.openOutputStream(uri, "wt")) {
-                    if (out == null) throw new IOException();
-                    out.write(encrypted);
-                } catch (Exception e) { message = "导出文件写入失败，请重试。"; error = true; }
-                postTransferResult(task, new TransferOutcome(null, null, message, error));
-            }, "history-export-write").start();
+            history.verifyExport(encrypted.entries(), encrypted.filter(), verified -> {
+                if (verified == null) { task.complete(staleSelection()); return; }
+                new Thread(() -> {
+                    String message = "加密文件已导出。";
+                    boolean error = false;
+                    if (verified.stream().anyMatch(e -> e.expired(System.currentTimeMillis()))) {
+                        postTransferResult(task, staleSelection()); return;
+                    }
+                    try (OutputStream out = resolver.openOutputStream(uri, "wt")) {
+                        if (out == null) throw new IOException();
+                        out.write(encrypted.bytes());
+                    } catch (Exception e) { message = "导出文件写入失败，请重试。"; error = true; }
+                    postTransferResult(task, new TransferOutcome(null, null, message, error));
+                }, "history-export-write").start();
+            });
             return;
         }
         if (request == QR_REPLACE) {
@@ -696,7 +744,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     }
     private void restore(HistoryEntry e) {
         e = history.find(e.id);
-        if (e == null) { changed(); setStatus("记录已到期或被移除。", true); return; }
+        if (e == null || (historyVisible && !organization.visible(e))) { changed(); setStatus("记录已到期或被移除。", true); return; }
         resetResult(); suppress = true;
         if (e.hasOtp()) automatic=e.automatic;
         if (e.kind == AccountData.Kind.RECORD) separator.setText(e.firstSeparator);
@@ -715,7 +763,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     }
     private void confirmClearHistory() {
         PrivacyProtection.show(new AlertDialog.Builder(this).setTitle("清空全部历史记录？")
-                .setMessage("将删除本机保存的全部历史，并清除已恢复的当前记录。")
+                .setMessage("将删除全部分组中的账号、标签和分组，并清除已恢复的当前记录。筛选范围不影响清空操作。")
                 .setNegativeButton("取消", null).setPositiveButton("清空历史", (dialog, which) -> history.clear(success -> {
                     if (isDestroyed()) return;
                     if (success) {
@@ -742,7 +790,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         group.addView(text(getString(details), 14, ink, false), spaced(6));
         parent.addView(group, spaced(10));
     }
-    private void setStatus(String message, boolean error) {
+    void setStatus(String message, boolean error) {
         status.setText(message); status.setTextColor(error ? danger : accent);
         if (historyVisible) {
             historyMessage = message;
@@ -760,9 +808,40 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         historyVisible = showHistory; parsePage.setVisibility(showHistory ? View.GONE : View.VISIBLE); historyPage.setVisibility(showHistory ? View.VISIBLE : View.GONE);
         parseNav.setBackground(ripple(showHistory ? surface : tint, 16)); parseNav.setTextColor(showHistory ? muted : colors.onTint); parseNav.setSelected(!showHistory);
         historyNav.setBackground(ripple(showHistory ? tint : surface, 16)); historyNav.setTextColor(showHistory ? colors.onTint : muted); historyNav.setSelected(showHistory);
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (showHistory && historyBack == null) historyBack = BackApi33.register(this);
+            if (!showHistory && historyBack != null) { BackApi33.remove(this, historyBack); historyBack = null; }
+        }
         if (showHistory) { hideKeyboard(); changed(); }
+        else {
+            hideKeyboard();
+            organization.reset();
+            historyMessage = null;
+            historyPage.scrollTo(0, 0);
+        }
     }
-    private void hideKeyboard() {
+    private void historyBack() {
+        if (!organization.back()) switchPage(false);
+    }
+    // Legacy navigation for API 26–32. API 33+ registers BackApi33 only while this page is open.
+    @android.annotation.SuppressLint("GestureBackNavigation")
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        if (historyVisible) historyBack(); else super.onBackPressed();
+    }
+    @androidx.annotation.RequiresApi(33)
+    private static final class BackApi33 {
+        static Object register(MainActivity host) {
+            android.window.OnBackInvokedCallback callback = host::historyBack;
+            host.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+            return callback;
+        }
+        static void remove(MainActivity host, Object callback) {
+            host.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback) callback);
+        }
+    }
+    void hideKeyboard() {
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(input.getWindowToken(), 0); input.clearFocus(); separator.clearFocus();
     }
     private static String preview(String s) { String value = s.replace("\t", "\\t"); return "「" + (value.length() > 12 ? value.substring(0, 12) + "…" : value) + "」"; }
@@ -775,12 +854,16 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         if (transferTask != null) transferTask.listener = null;
         if (replacementEditor != null) replacementEditor.close();
         if (accountEditor != null) accountEditor.close();
+        if (replaceConfirmation != null) replaceConfirmation.dismiss();
+        if (organization != null) organization.close();
+        if (Build.VERSION.SDK_INT >= 33 && historyBack != null) BackApi33.remove(this, historyBack);
         if (data != null) data.close();
         super.onDestroy();
     }
     @Override protected void onSaveInstanceState(Bundle out) { out.putBoolean("history", historyVisible); super.onSaveInstanceState(out); }
     @Override public Object onRetainNonConfigurationInstance() {
         Session s = new Session(); s.input = input.getText().toString(); s.separator = separator.getText().toString(); s.auto = automatic; s.history = historyVisible; s.selected = selectedId; s.newRetention = newRetention; s.pendingExport = pendingExport;
+        if (historyVisible) s.filter = organization.filter.copy();
         s.recordSave = recordSave; s.submittedRetention = submittedRetention; s.transferTask = transferTask;
         if (data != null) s.result = HistoryEntry.fromData("", data, automatic, 0);
         if (replacementEditor != null) s.replacement = replacementEditor.retainedDraft();
@@ -796,7 +879,7 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
     private TextView navItem(String title, int id, boolean history) {
         TextView b = button(title, surface, muted, 14, () -> switchPage(history)); b.setId(id); return b;
     }
-    private TextView button(String title, int fill, int color, int sp, Runnable action) {
+    TextView button(String title, int fill, int color, int sp, Runnable action) {
         TextView v = text(title, sp, color, true); v.setTag(R.id.copy_all, title); v.setGravity(Gravity.CENTER); v.setMinHeight(dp(44));
         v.setPadding(dp(6), dp(6), dp(6), dp(6)); v.setBackground(ripple(fill, 11));
         v.setFocusable(true); v.setClickable(true); v.setMaxLines(2); v.setAccessibilityDelegate(new View.AccessibilityDelegate() {
@@ -808,27 +891,27 @@ public final class MainActivity extends Activity implements HistoryRepository.Li
         return v;
     }
     private TextView label(String value) { TextView t = text(value, 11, muted, false); t.setPadding(0, dp(8), 0, dp(8)); return t; }
-    private TextView heading(String value, int sp) {
+    TextView heading(String value, int sp) {
         TextView heading = text(value, sp, ink, true);
         ViewCompat.setAccessibilityHeading(heading, true);
         return heading;
     }
-    private TextView text(String value, int sp, int color, boolean bold) {
+    TextView text(String value, int sp, int color, boolean bold) {
         TextView t = new TextView(this); t.setText(value); t.setTextSize(sp); t.setTextColor(color);
         t.setFontFeatureSettings("kern"); t.setIncludeFontPadding(false); t.setLineSpacing(dp(3), 1f);
         t.setTypeface(Typeface.create("sans-serif", bold ? Typeface.BOLD : Typeface.NORMAL)); return t;
     }
-    private LinearLayout vertical() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
-    private LinearLayout horizontal() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.HORIZONTAL); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
-    private LinearLayout card() { LinearLayout l = vertical(); l.setPadding(dp(16), dp(14), dp(16), dp(16)); l.setBackground(shape(surface, 22, line)); return l; }
+    LinearLayout vertical() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
+    LinearLayout horizontal() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.HORIZONTAL); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
+    LinearLayout card() { LinearLayout l = vertical(); l.setPadding(dp(16), dp(14), dp(16), dp(16)); l.setBackground(shape(surface, 22, line)); return l; }
     private ScrollView scroll() { ScrollView s = new ScrollView(this); s.setFillViewport(false); s.setClipToPadding(false); s.setVerticalScrollBarEnabled(false); s.setLayoutParams(new FrameLayout.LayoutParams(-1, -1)); return s; }
     private GradientDrawable shape(int fill, int radius, int stroke) { GradientDrawable d = new GradientDrawable(); d.setColor(fill); d.setCornerRadius(dp(radius)); if (stroke != 0) d.setStroke(dp(1), stroke); return d; }
     private RippleDrawable ripple(int fill, int radius) { return colors.button(this, fill, radius); }
-    private LinearLayout.LayoutParams size(int width, int height) { return new LinearLayout.LayoutParams(width < 0 ? width : dp(width), height < 0 ? height : dp(height)); }
-    private LinearLayout.LayoutParams spaced(int top) { LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.topMargin = dp(top); return p; }
-    private LinearLayout.LayoutParams weight() { return new LinearLayout.LayoutParams(0, -2, 1); }
-    private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
-    private TextWatcher watcher(Runnable action) { return new TextWatcher() {
+    LinearLayout.LayoutParams size(int width, int height) { return new LinearLayout.LayoutParams(width < 0 ? width : dp(width), height < 0 ? height : dp(height)); }
+    LinearLayout.LayoutParams spaced(int top) { LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.topMargin = dp(top); return p; }
+    LinearLayout.LayoutParams weight() { return new LinearLayout.LayoutParams(0, -2, 1); }
+    int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    TextWatcher watcher(Runnable action) { return new TextWatcher() {
         public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
         public void onTextChanged(CharSequence s, int start, int before, int count) { action.run(); }
         public void afterTextChanged(Editable e) {}

@@ -14,28 +14,54 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 import cn.local.accountmanager.core.*;
 
 final class TransferDialogs {
     static AlertDialog select(Activity activity, String title, List<HistoryEntry> source, Consumer<List<HistoryEntry>> callback) {
+        return choose(activity, title, source, false, (entries, legacy) -> callback.accept(entries));
+    }
+    static AlertDialog export(Activity activity, List<HistoryEntry> source, BiConsumer<List<HistoryEntry>, Boolean> callback) {
+        return choose(activity, "选择当前结果", source, true, callback);
+    }
+    private static AlertDialog choose(Activity activity, String title, List<HistoryEntry> source, boolean exporting,
+                                      BiConsumer<List<HistoryEntry>, Boolean> callback) {
         AppPalette palette = AppPalette.from(activity);
         List<HistoryEntry> entries = HistoryModel.active(source, System.currentTimeMillis());
         String[] labels = new String[entries.size()]; boolean[] selected = new boolean[entries.size()];
-        for (int i = 0; i < entries.size(); i++) labels[i] = entries.get(i).displayName() + (entries.get(i).pinned ? " · 已置顶" : "");
-        AlertDialog dialog = PrivacyProtection.show(new AlertDialog.Builder(activity).setTitle(title)
+        for (int i = 0; i < entries.size(); i++) {
+            HistoryEntry e = entries.get(i);
+            labels[i] = e.displayName() + (e.pinned ? " · 已置顶" : "") + (e.placement.empty() ? "" : "\n" + e.placement.groupName()
+                    + " · " + e.placement.tags().size() + " 个标签");
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity);
+        CheckBox legacy = new CheckBox(activity);
+        if (exporting) {
+            int pad = AppPalette.dp(activity, 20);
+            LinearLayout heading = new LinearLayout(activity); heading.setOrientation(LinearLayout.VERTICAL);
+            heading.setPadding(pad, pad, pad, 0);
+            TextView label = new TextView(activity); label.setTextSize(18); label.setTextColor(palette.ink);
+            label.setText(activity.getString(R.string.organization_export_count, title, entries.size())); heading.addView(label);
+            legacy.setText("兼容旧版（不包含分组和标签）"); legacy.setTextColor(palette.ink);
+            legacy.setId(R.id.legacy_export); legacy.setSaveEnabled(false);
+            legacy.setMinHeight(AppPalette.dp(activity, 48)); heading.addView(legacy);
+            builder.setCustomTitle(heading);
+        } else builder.setTitle(title);
+        AlertDialog dialog = PrivacyProtection.show(builder
                 .setMultiChoiceItems(labels, selected, (d, which, checked) -> selected[which] = checked)
-                .setNeutralButton("全选 / 取消", null).setNegativeButton("取消", null).setPositiveButton("继续", null));
+                .setNeutralButton(exporting ? "全选当前结果" : "全选 / 取消", null).setNegativeButton("取消", null).setPositiveButton("继续", null));
         styleActions(dialog, palette);
         dialog.getListView().setDivider(new ColorDrawable(palette.line));
         dialog.getListView().setDividerHeight(AppPalette.dp(activity, 1));
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
             boolean all = true; for (boolean b : selected) all &= b;
+            if (exporting) dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setText(all ? "全选当前结果" : "取消全选");
             for (int i = 0; i < selected.length; i++) { selected[i] = !all; dialog.getListView().setItemChecked(i, !all); }
         });
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            List<HistoryEntry> chosen = new ArrayList<>(); for (int i = 0; i < selected.length; i++) if (selected[i] && !entries.get(i).expired(System.currentTimeMillis())) chosen.add(entries.get(i));
+            List<HistoryEntry> chosen = new ArrayList<>(); for (int i = 0; i < selected.length; i++) if (selected[i] && (exporting || !entries.get(i).expired(System.currentTimeMillis()))) chosen.add(entries.get(i));
             if (chosen.isEmpty()) { Toast.makeText(activity, "请选择至少一条未到期记录。", Toast.LENGTH_SHORT).show(); return; }
-            dialog.dismiss(); callback.accept(chosen);
+            dialog.dismiss(); callback.accept(chosen, legacy.isChecked());
         });
         return dialog;
     }

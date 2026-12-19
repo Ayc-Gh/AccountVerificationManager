@@ -39,9 +39,9 @@ if ($LASTEXITCODE -ne 0) { throw 'QR test compilation failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'QR verification failed.' }
 
 $transferPath = Join-Path $projectDir 'HistoryTransfer.cs'
-$historyPath = Join-Path $projectDir 'History.cs'
+$historyPath = @((Join-Path $projectDir 'History.cs'), (Join-Path $projectDir 'Organization.cs'), (Join-Path $projectDir 'OrganizationStore.cs'))
 $historyTestExe = Join-Path $checksDir 'HistoryTests.exe'
-& $compilerPath /nologo /target:exe /optimize+ /r:System.Security.dll "/out:$historyTestExe" $corePath $historyPath $transferPath (Join-Path $projectDir 'HistoryTests.cs')
+& $compilerPath /nologo /target:exe /optimize+ /r:System.Security.dll "/out:$historyTestExe" $corePath $historyPath $transferPath (Join-Path $projectDir 'HistoryTests.cs') (Join-Path $projectDir 'OrganizationTests.cs')
 if ($LASTEXITCODE -ne 0) { throw 'History test compilation failed.' }
 & $historyTestExe
 if ($LASTEXITCODE -ne 0) { throw 'History verification failed.' }
@@ -60,13 +60,13 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
 }
 
 $appExe = Join-Path $releaseDir '账号验证管家.exe'
-$transferUiPath = Join-Path $projectDir 'HistoryTransferUi.cs'
+$transferUiPath = @((Join-Path $projectDir 'HistoryTransferUi.cs'), (Join-Path $projectDir 'OrganizationUi.cs'), (Join-Path $projectDir 'OrganizationActions.cs'), (Join-Path $projectDir 'OrganizationDialogs.cs'))
 $otpDialogPath = Join-Path $projectDir 'OtpReplaceDialog.cs'
 $loginSources = @((Join-Path $projectDir 'OAuth.cs'), (Join-Path $projectDir 'BrowserLogin.cs'), (Join-Path $projectDir 'LoginDialog.cs'), $usagePath, $sessionPath)
 & $compilerPath /nologo /target:winexe /platform:anycpu /optimize+ /r:System.Windows.Forms.dll /r:System.Security.dll /r:System.Web.Extensions.dll @qrReferences "/win32manifest:$(Join-Path $projectDir 'app.manifest')" "/win32icon:$iconPath" "/out:$appExe" @loginSources $corePath $historyPath $transferPath $qrPath $otpDialogPath $transferUiPath (Join-Path $projectDir 'Program.cs') (Join-Path $projectDir 'AssemblyInfo.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Application compilation failed.' }
 $uiCheckExe = Join-Path $checksDir 'UiChecks.exe'
-& $compilerPath /nologo /target:exe /main:UiChecks /optimize+ /r:System.Windows.Forms.dll /r:System.Security.dll /r:System.Web.Extensions.dll @qrReferences "/out:$uiCheckExe" @loginSources $corePath $historyPath $transferPath $qrPath $otpDialogPath $transferUiPath (Join-Path $projectDir 'Program.cs') (Join-Path $projectDir 'UiChecks.cs')
+& $compilerPath /nologo /target:exe /main:UiChecks /optimize+ /r:System.Windows.Forms.dll /r:System.Security.dll /r:System.Web.Extensions.dll @qrReferences "/out:$uiCheckExe" @loginSources $corePath $historyPath $transferPath $qrPath $otpDialogPath $transferUiPath (Join-Path $projectDir 'Program.cs') (Join-Path $projectDir 'UiChecks.cs') (Join-Path $projectDir 'OrganizationUiChecks.cs')
 if ($LASTEXITCODE -ne 0) { throw 'UI integration test compilation failed.' }
 & $uiCheckExe
 if ($LASTEXITCODE -ne 0) { throw 'UI integration verification failed.' }
